@@ -1,0 +1,631 @@
+package com.dukaanx.billing.serviceimpl;
+
+import com.dukaanx.audit.service.AuditService;
+import com.dukaanx.billing.dto.*;
+import com.dukaanx.billing.entity.*;
+import com.dukaanx.billing.mapper.BillingMapper;
+import com.dukaanx.billing.repository.EstimateRepository;
+import com.dukaanx.billing.repository.InvoiceRepository;
+import com.dukaanx.billing.service.BillingService;
+import com.dukaanx.billing.specification.InvoiceSpecification;
+import com.dukaanx.common.exception.BusinessException;
+import com.dukaanx.common.exception.ResourceNotFoundException;
+import com.dukaanx.common.response.PagedResponse;
+import com.dukaanx.customer.entity.Customer;
+import com.dukaanx.customer.repository.CustomerRepository;
+import com.dukaanx.customer.service.CustomerService;
+import com.dukaanx.inventory.service.InventoryService;
+import com.dukaanx.inventory.repository.ProductRepository;
+import com.dukaanx.notification.service.NotificationService;
+import com.dukaanx.shop.entity.Shop;
+import com.dukaanx.shop.service.ShopService;
+import com.dukaanx.subscription.validator.SubscriptionGuard;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+@Transactional(readOnly = true)
+public class BillingServiceImpl implements BillingService {
+
+    private static final Set<String> PAYMENT_MODES =
+            Set.of("CASH", "CARD", "UPI", "CREDIT", "SPLIT");
+    private static final BigDecimal TWO = BigDecimal.valueOf(2);
+
+    private final InvoiceRepository invoiceRepository;
+    private final EstimateRepository estimateRepository;
+    private final CustomerRepository customerRepository;
+    private final ProductRepository productRepository;
+    private final CustomerService customerService;
+    private final InventoryService inventoryService;
+    private final ShopService shopService;
+    private final NotificationService notificationService;
+    private final BillingMapper billingMapper;
+    private final AuditService auditService;
+    private final SubscriptionGuard subscriptionGuard;
+
+    // ── Invoice ─────────────────────────────────────────────────
+
+    @Override
+    @Transactional
+    public InvoiceResponse createInvoice(UUID shopId, InvoiceRequest request) {
+        subscriptionGuard.requireActive(shopId);
+        validatePaymentMode(request.getPaymentMode(), PAYMENT_MODES);
+
+        Shop shop = shopService.getShopEntity(shopId);
+
+        Customer customer = null;
+        String customerName = request.getCustomerName();
+        String customerMobile = request.getCustomerMobile();
+        if (request.getCustomerId() != null) {
+            customer = customerRepository.findByIdAndShopIdAndDeletedFalse(
+                    request.getCustomerId(), shopId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Customer not found"));
+            customerName = customer.getName();
+            customerMobile = customer.getMobile();
+        }
+        if (customerName == null || customerName.isBlank()) {
+            customerName = "Walk-in Customer";
+        }
+
+        String invoiceNumber = shopService.generateNextInvoiceNumber(shopId);
+        List<InvoiceItem> items = buildInvoiceItems(request.getItems(), request.isGstInvoice());
+
+        BigDecimal subtotal = items.stream().map(i -> i.getUnitPrice()
+                .multiply(i.getQuantity()).subtract(i.getDiscountAmount()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal discountAmount = items.stream().map(InvoiceItem::getDiscountAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal taxableAmount = items.stream().map(InvoiceItem::getTaxableAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal cgst = items.stream().map(InvoiceItem::getCgst)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sgst = items.stream().map(InvoiceItem::getSgst)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal igst = items.stream().map(InvoiceItem::getIgst)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalGst = cgst.add(sgst).add(igst);
+        BigDecimal grandTotal = taxableAmount.add(totalGst);
+
+        BigDecimal paidAmount = request.getPaidAmount().min(grandTotal);
+        BigDecimal balanceAmount = grandTotal.subtract(paidAmount);
+
+        String status = computeInvoiceStatus(paidAmount, grandTotal,
+                request.getPaymentMode());
+
+        Invoice invoice = Invoice.builder()
+                .shop(shop)
+                .customer(customer)
+                .invoiceNumber(invoiceNumber)
+                .invoiceDate(request.getInvoiceDate())
+                .dueDate(request.getDueDate())
+                .customerName(customerName)
+                .customerMobile(customerMobile)
+                .customerGst(request.getCustomerGst())
+                .subtotal(subtotal)
+                .discountAmount(discountAmount)
+                .taxableAmount(taxableAmount)
+                .cgst(cgst).sgst(sgst).igst(igst).totalGst(totalGst)
+                .grandTotal(grandTotal)
+                .paidAmount(paidAmount)
+                .balanceAmount(balanceAmount)
+                .paymentMode(request.getPaymentMode())
+                .status(status)
+                .gstInvoice(request.isGstInvoice())
+                .notes(request.getNotes())
+                .build();
+
+        for (InvoiceItem item : items) {
+            item.setInvoice(invoice);
+        }
+        invoice.getItems().addAll(items);
+        invoice = invoiceRepository.save(invoice);
+
+        // Reduce stock for each product item
+        for (int i = 0; i < items.size(); i++) {
+            InvoiceItem item = items.get(i);
+            if (item.getProduct() != null) {
+                inventoryService.reduceStock(shopId, item.getProduct().getId(),
+                        item.getQuantity(), "INVOICE", invoice.getId());
+            }
+        }
+
+        // Update customer ledger if credit sale
+        if (customer != null && balanceAmount.compareTo(BigDecimal.ZERO) > 0) {
+            customerService.recordSale(shopId, customer.getId(), balanceAmount,
+                    invoiceNumber, invoice.getId(), request.getInvoiceDate());
+        } else if (customer != null) {
+            customerService.recordSale(shopId, customer.getId(), grandTotal,
+                    invoiceNumber, invoice.getId(), request.getInvoiceDate());
+            // immediately record payment
+            customerService.addLedgerEntry(shopId, customer.getId(), "PAYMENT",
+                    paidAmount, customer.getOutstandingBalance(),
+                    "Payment for " + invoiceNumber, "INVOICE", invoice.getId(),
+                    request.getPaymentMode(), request.getInvoiceDate());
+        }
+
+        auditService.log("INVOICE_CREATED", "Invoice", invoice.getId().toString(),
+                "Created invoice " + invoiceNumber + " for ₹" + grandTotal);
+        return buildFullResponse(invoice);
+    }
+
+    @Override
+    public InvoiceResponse getInvoice(UUID shopId, UUID invoiceId) {
+        Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+        return buildFullResponse(invoice);
+    }
+
+    @Override
+    public PagedResponse<InvoiceSummaryResponse> getInvoices(UUID shopId, UUID customerId,
+            String status, LocalDate startDate, LocalDate endDate,
+            String keyword, Boolean gstInvoice, Pageable pageable) {
+        Specification<Invoice> spec = InvoiceSpecification.forShopActive(shopId);
+        if (customerId != null) spec = spec.and(InvoiceSpecification.hasCustomer(customerId));
+        if (status != null) spec = spec.and(InvoiceSpecification.hasStatus(status));
+        if (startDate != null && endDate != null)
+            spec = spec.and(InvoiceSpecification.dateRange(startDate, endDate));
+        if (keyword != null && !keyword.isBlank())
+            spec = spec.and(InvoiceSpecification.numberOrCustomerContains(keyword.trim()));
+        if (gstInvoice != null)
+            spec = spec.and(InvoiceSpecification.isGstInvoice(gstInvoice));
+        Page<Invoice> page = invoiceRepository.findAll(spec, pageable);
+        return PagedResponse.of(page, page.map(billingMapper::toInvoiceSummaryResponse).getContent());
+    }
+
+    @Override
+    @Transactional
+    public InvoiceResponse recordPayment(UUID shopId, UUID invoiceId,
+                                         RecordInvoicePaymentRequest request) {
+        subscriptionGuard.requireActive(shopId);
+        Invoice invoice = findActiveInvoice(shopId, invoiceId);
+        if ("PAID".equals(invoice.getStatus()) || "CANCELLED".equals(invoice.getStatus())) {
+            throw new BusinessException("Invoice is already " + invoice.getStatus(),
+                    "INVALID_INVOICE_STATUS");
+        }
+        BigDecimal remaining = invoice.getBalanceAmount();
+        if (request.getAmount().compareTo(remaining) > 0) {
+            throw new BusinessException(
+                    "Payment ₹" + request.getAmount() + " exceeds balance ₹" + remaining,
+                    "EXCESS_PAYMENT");
+        }
+        invoice.setPaidAmount(invoice.getPaidAmount().add(request.getAmount()));
+        invoice.setBalanceAmount(invoice.getGrandTotal().subtract(invoice.getPaidAmount()));
+        invoice.setStatus(computeInvoiceStatus(invoice.getPaidAmount(),
+                invoice.getGrandTotal(), request.getPaymentMode()));
+        invoice = invoiceRepository.save(invoice);
+
+        if (invoice.getCustomer() != null) {
+            customerService.addLedgerEntry(shopId, invoice.getCustomer().getId(), "PAYMENT",
+                    request.getAmount(),
+                    invoice.getCustomer().getOutstandingBalance().subtract(request.getAmount()),
+                    "Payment for " + invoice.getInvoiceNumber(), "INVOICE",
+                    invoiceId, request.getPaymentMode(), LocalDate.now());
+            Customer c = invoice.getCustomer();
+            c.setOutstandingBalance(c.getOutstandingBalance().subtract(request.getAmount())
+                    .max(BigDecimal.ZERO));
+            customerRepository.save(c);
+        }
+        auditService.log("INVOICE_PAYMENT", "Invoice", invoiceId.toString(),
+                "Recorded payment ₹" + request.getAmount() + " for " + invoice.getInvoiceNumber());
+        return buildFullResponse(invoice);
+    }
+
+    @Override
+    @Transactional
+    public void deleteInvoice(UUID shopId, UUID invoiceId, String reason) {
+        subscriptionGuard.requireActive(shopId);
+        Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+        if (invoice.isDeleted()) throw new BusinessException("Invoice already deleted",
+                "ALREADY_DELETED");
+        if ("CANCELLED".equals(invoice.getStatus()))
+            throw new BusinessException("Cannot delete a cancelled invoice", "INVALID_STATUS");
+
+        // Restore stock
+        for (InvoiceItem item : invoice.getItems()) {
+            if (item.getProduct() != null) {
+                inventoryService.restoreStock(shopId, item.getProduct().getId(),
+                        item.getQuantity(), "INVOICE_DELETE", invoice.getId());
+            }
+        }
+        // Reverse customer ledger
+        if (invoice.getCustomer() != null && invoice.getBalanceAmount().compareTo(BigDecimal.ZERO) > 0) {
+            customerService.recordReturn(shopId, invoice.getCustomer().getId(),
+                    invoice.getBalanceAmount(), invoice.getInvoiceNumber(),
+                    invoiceId, LocalDate.now());
+        }
+
+        invoice.setDeleted(true);
+        invoice.setDeletionReason(reason);
+        invoice.setDeletedAt(LocalDateTime.now());
+        invoiceRepository.save(invoice);
+        auditService.log("INVOICE_DELETED", "Invoice", invoiceId.toString(),
+                "Deleted invoice " + invoice.getInvoiceNumber() + " — Reason: " + reason);
+    }
+
+    @Override
+    @Transactional
+    public InvoiceResponse restoreInvoice(UUID shopId, UUID invoiceId) {
+        subscriptionGuard.requireActive(shopId);
+        Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+        if (!invoice.isDeleted()) throw new BusinessException("Invoice is not deleted",
+                "NOT_DELETED");
+
+        // Re-reduce stock on restore
+        for (InvoiceItem item : invoice.getItems()) {
+            if (item.getProduct() != null) {
+                inventoryService.reduceStock(shopId, item.getProduct().getId(),
+                        item.getQuantity(), "INVOICE_RESTORE", invoice.getId());
+            }
+        }
+        invoice.setDeleted(false);
+        invoice.setDeletionReason(null);
+        invoice.setDeletedAt(null);
+        invoice = invoiceRepository.save(invoice);
+        auditService.log("INVOICE_RESTORED", "Invoice", invoiceId.toString(),
+                "Restored invoice " + invoice.getInvoiceNumber());
+        return buildFullResponse(invoice);
+    }
+
+    @Override
+    @Transactional
+    public void cancelInvoice(UUID shopId, UUID invoiceId) {
+        subscriptionGuard.requireActive(shopId);
+        Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+        if (invoice.isDeleted() || "CANCELLED".equals(invoice.getStatus()))
+            throw new BusinessException("Invoice cannot be cancelled", "INVALID_STATUS");
+
+        for (InvoiceItem item : invoice.getItems()) {
+            if (item.getProduct() != null) {
+                inventoryService.restoreStock(shopId, item.getProduct().getId(),
+                        item.getQuantity(), "INVOICE_CANCEL", invoice.getId());
+            }
+        }
+        if (invoice.getCustomer() != null && invoice.getBalanceAmount().compareTo(BigDecimal.ZERO) > 0) {
+            customerService.recordReturn(shopId, invoice.getCustomer().getId(),
+                    invoice.getBalanceAmount(), invoice.getInvoiceNumber(),
+                    invoiceId, LocalDate.now());
+        }
+        invoice.setStatus("CANCELLED");
+        invoiceRepository.save(invoice);
+        auditService.log("INVOICE_CANCELLED", "Invoice", invoiceId.toString(),
+                "Cancelled invoice " + invoice.getInvoiceNumber());
+    }
+
+    @Override
+    public PagedResponse<InvoiceSummaryResponse> getDeletedInvoices(UUID shopId, Pageable pageable) {
+        Page<Invoice> page = invoiceRepository
+                .findByShopIdAndDeletedTrueOrderByUpdatedAtDesc(shopId, pageable);
+        return PagedResponse.of(page, page.map(billingMapper::toInvoiceSummaryResponse).getContent());
+    }
+
+    @Override
+    public List<InvoiceSummaryResponse> getRecentInvoices(UUID shopId) {
+        return invoiceRepository.findTop5ByShopIdAndDeletedFalseOrderByCreatedAtDesc(shopId)
+                .stream().map(billingMapper::toInvoiceSummaryResponse).collect(Collectors.toList());
+    }
+
+    @Override
+    public byte[] generateInvoicePdf(UUID shopId, UUID invoiceId) {
+        Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+        // PDF generation is outside scope of this module — returns placeholder
+        return ("Invoice PDF placeholder for " + invoice.getInvoiceNumber()).getBytes();
+    }
+
+    @Override
+    public void sendInvoiceWhatsApp(UUID shopId, UUID invoiceId) {
+        Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+        String mobile = invoice.getCustomerMobile();
+        if (mobile == null || mobile.isBlank())
+            throw new BusinessException("No mobile number on invoice", "MISSING_MOBILE");
+        notificationService.sendWhatsAppInvoice(mobile, invoice.getInvoiceNumber(),
+                invoice.getGrandTotal().toString(), invoice.getCustomerName());
+    }
+
+    // ── Estimate ────────────────────────────────────────────────
+
+    @Override
+    @Transactional
+    public EstimateResponse createEstimate(UUID shopId, EstimateRequest request) {
+        subscriptionGuard.requireActive(shopId);
+        Shop shop = shopService.getShopEntity(shopId);
+
+        Customer customer = null;
+        String customerName = request.getCustomerName();
+        String customerMobile = request.getCustomerMobile();
+        if (request.getCustomerId() != null) {
+            customer = customerRepository.findByIdAndShopIdAndDeletedFalse(
+                    request.getCustomerId(), shopId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Customer not found"));
+            customerName = customer.getName();
+            customerMobile = customer.getMobile();
+        }
+
+        String estimateNumber = shopService.generateNextEstimateNumber(shopId);
+        List<InvoiceItem> invoiceItems = buildInvoiceItems(request.getItems(),
+                request.isGstInvoice());
+
+        BigDecimal subtotal = invoiceItems.stream()
+                .map(i -> i.getUnitPrice().multiply(i.getQuantity()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal discountAmount = invoiceItems.stream().map(InvoiceItem::getDiscountAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalGst = invoiceItems.stream()
+                .map(i -> i.getCgst().add(i.getSgst()).add(i.getIgst()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal grandTotal = subtotal.subtract(discountAmount).add(totalGst);
+
+        List<EstimateItem> estimateItems = invoiceItems.stream()
+                .map(i -> EstimateItem.builder()
+                        .product(i.getProduct())
+                        .productName(i.getProductName())
+                        .unit(i.getUnit())
+                        .barcode(i.getBarcode())
+                        .quantity(i.getQuantity())
+                        .unitPrice(i.getUnitPrice())
+                        .discountPercent(i.getDiscountPercent())
+                        .discountAmount(i.getDiscountAmount())
+                        .taxableAmount(i.getTaxableAmount())
+                        .gstPercent(i.getGstPercent())
+                        .cgst(i.getCgst()).sgst(i.getSgst()).igst(i.getIgst())
+                        .totalAmount(i.getTotalAmount())
+                        .build())
+                .collect(Collectors.toList());
+
+        Estimate estimate = Estimate.builder()
+                .shop(shop)
+                .customer(customer)
+                .estimateNumber(estimateNumber)
+                .estimateDate(request.getEstimateDate())
+                .validUntil(request.getValidUntil())
+                .customerName(customerName)
+                .customerMobile(customerMobile)
+                .subtotal(subtotal)
+                .discountAmount(discountAmount)
+                .totalGst(totalGst)
+                .grandTotal(grandTotal)
+                .gstInvoice(request.isGstInvoice())
+                .notes(request.getNotes())
+                .status("DRAFT")
+                .build();
+
+        for (EstimateItem item : estimateItems) {
+            item.setEstimate(estimate);
+        }
+        estimate.getItems().addAll(estimateItems);
+        estimate = estimateRepository.save(estimate);
+        auditService.log("ESTIMATE_CREATED", "Estimate", estimate.getId().toString(),
+                "Created estimate " + estimateNumber);
+        return buildEstimateResponse(estimate);
+    }
+
+    @Override
+    public EstimateResponse getEstimate(UUID shopId, UUID estimateId) {
+        Estimate estimate = estimateRepository.findByIdAndShopIdWithItems(estimateId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found"));
+        return buildEstimateResponse(estimate);
+    }
+
+    @Override
+    public PagedResponse<EstimateResponse> getEstimates(UUID shopId, UUID customerId,
+            String status, LocalDate startDate, LocalDate endDate, Pageable pageable) {
+        Specification<Estimate> spec = (root, query, cb) -> cb.and(
+                cb.equal(root.get("shop").get("id"), shopId),
+                cb.isFalse(root.get("deleted")));
+        if (customerId != null) {
+            final UUID cid = customerId;
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("customer").get("id"), cid));
+        }
+        if (status != null) {
+            final String s = status;
+            spec = spec.and((root, query, cb) -> cb.equal(root.get("status"), s));
+        }
+        if (startDate != null && endDate != null) {
+            final LocalDate sd = startDate, ed = endDate;
+            spec = spec.and((root, query, cb) -> cb.between(root.get("estimateDate"), sd, ed));
+        }
+        Page<Estimate> page = estimateRepository.findAll(spec, pageable);
+        return PagedResponse.of(page, page.map(this::buildEstimateResponse).getContent());
+    }
+
+    @Override
+    @Transactional
+    public EstimateResponse updateEstimate(UUID shopId, UUID estimateId, EstimateRequest request) {
+        subscriptionGuard.requireActive(shopId);
+        Estimate estimate = estimateRepository.findByIdAndShopIdWithItems(estimateId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found"));
+        if (!Set.of("DRAFT", "SENT").contains(estimate.getStatus()))
+            throw new BusinessException("Estimate cannot be edited in status: " + estimate.getStatus(),
+                    "INVALID_ESTIMATE_STATUS");
+
+        estimate.getItems().clear();
+        List<InvoiceItem> newItems = buildInvoiceItems(request.getItems(), request.isGstInvoice());
+        List<EstimateItem> estimateItems = newItems.stream()
+                .map(i -> EstimateItem.builder()
+                        .estimate(estimate).product(i.getProduct())
+                        .productName(i.getProductName()).unit(i.getUnit()).barcode(i.getBarcode())
+                        .quantity(i.getQuantity()).unitPrice(i.getUnitPrice())
+                        .discountPercent(i.getDiscountPercent()).discountAmount(i.getDiscountAmount())
+                        .taxableAmount(i.getTaxableAmount()).gstPercent(i.getGstPercent())
+                        .cgst(i.getCgst()).sgst(i.getSgst()).igst(i.getIgst())
+                        .totalAmount(i.getTotalAmount()).build())
+                .collect(Collectors.toList());
+        estimate.getItems().addAll(estimateItems);
+
+        BigDecimal subtotal = newItems.stream()
+                .map(i -> i.getUnitPrice().multiply(i.getQuantity()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal discountAmount = newItems.stream().map(InvoiceItem::getDiscountAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalGst = newItems.stream()
+                .map(i -> i.getCgst().add(i.getSgst()).add(i.getIgst()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        estimate.setSubtotal(subtotal);
+        estimate.setDiscountAmount(discountAmount);
+        estimate.setTotalGst(totalGst);
+        estimate.setGrandTotal(subtotal.subtract(discountAmount).add(totalGst));
+        estimate.setEstimateDate(request.getEstimateDate());
+        estimate.setValidUntil(request.getValidUntil());
+        estimate.setNotes(request.getNotes());
+        Estimate saved = estimateRepository.save(estimate);
+        return buildEstimateResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public InvoiceResponse convertEstimate(UUID shopId, UUID estimateId,
+                                           ConvertEstimateRequest request) {
+        subscriptionGuard.requireActive(shopId);
+        Estimate estimate = estimateRepository.findByIdAndShopIdWithItems(estimateId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found"));
+        if ("CONVERTED".equals(estimate.getStatus()))
+            throw new BusinessException("Estimate already converted", "ALREADY_CONVERTED");
+
+        InvoiceRequest invoiceRequest = new InvoiceRequest();
+        invoiceRequest.setCustomerId(estimate.getCustomer() != null
+                ? estimate.getCustomer().getId() : null);
+        invoiceRequest.setCustomerName(estimate.getCustomerName());
+        invoiceRequest.setCustomerMobile(estimate.getCustomerMobile());
+        invoiceRequest.setInvoiceDate(request.getInvoiceDate());
+        invoiceRequest.setGstInvoice(estimate.isGstInvoice());
+        invoiceRequest.setPaymentMode(request.getPaymentMode());
+        invoiceRequest.setPaidAmount(request.getPaidAmount());
+        invoiceRequest.setNotes(estimate.getNotes());
+
+        List<InvoiceItemRequest> itemRequests = estimate.getItems().stream()
+                .map(item -> {
+                    InvoiceItemRequest ir = new InvoiceItemRequest();
+                    ir.setProductId(item.getProduct() != null ? item.getProduct().getId() : null);
+                    ir.setProductName(item.getProductName());
+                    ir.setUnit(item.getUnit());
+                    ir.setBarcode(item.getBarcode());
+                    ir.setQuantity(item.getQuantity());
+                    ir.setUnitPrice(item.getUnitPrice());
+                    ir.setDiscountPercent(item.getDiscountPercent());
+                    ir.setGstPercent(item.getGstPercent());
+                    return ir;
+                }).collect(Collectors.toList());
+        invoiceRequest.setItems(itemRequests);
+
+        InvoiceResponse invoiceResponse = createInvoice(shopId, invoiceRequest);
+        estimate.setStatus("CONVERTED");
+        estimate.setConvertedToInvoiceId(invoiceResponse.getId());
+        estimateRepository.save(estimate);
+        return invoiceResponse;
+    }
+
+    @Override
+    @Transactional
+    public void deleteEstimate(UUID shopId, UUID estimateId) {
+        subscriptionGuard.requireActive(shopId);
+        Estimate estimate = estimateRepository.findByIdAndShopIdAndDeletedFalse(estimateId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Estimate not found"));
+        estimate.setDeleted(true);
+        estimateRepository.save(estimate);
+        auditService.log("ESTIMATE_DELETED", "Estimate", estimateId.toString(),
+                "Deleted estimate " + estimate.getEstimateNumber());
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────
+
+    private List<InvoiceItem> buildInvoiceItems(List<InvoiceItemRequest> requests,
+                                                 boolean gstInvoice) {
+        List<InvoiceItem> items = new ArrayList<>();
+        for (InvoiceItemRequest req : requests) {
+            BigDecimal qty = req.getQuantity();
+            BigDecimal price = req.getUnitPrice();
+            BigDecimal discountPct = req.getDiscountPercent() != null
+                    ? req.getDiscountPercent() : BigDecimal.ZERO;
+            BigDecimal lineSubtotal = price.multiply(qty);
+            BigDecimal discountAmt = lineSubtotal.multiply(discountPct)
+                    .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+            BigDecimal taxable = lineSubtotal.subtract(discountAmt);
+
+            BigDecimal gstPct = (gstInvoice && req.getGstPercent() != null)
+                    ? req.getGstPercent() : BigDecimal.ZERO;
+            BigDecimal gstAmt = taxable.multiply(gstPct)
+                    .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+            // Split CGST/SGST equally (intra-state); IGST = 0
+            BigDecimal halfGst = gstAmt.divide(TWO, 2, RoundingMode.HALF_UP);
+            BigDecimal totalAmount = taxable.add(gstAmt);
+
+            InvoiceItem item = InvoiceItem.builder()
+                    .productName(req.getProductName())
+                    .unit(req.getUnit())
+                    .barcode(req.getBarcode())
+                    .quantity(qty)
+                    .unitPrice(price)
+                    .discountPercent(discountPct)
+                    .discountAmount(discountAmt)
+                    .taxableAmount(taxable)
+                    .gstPercent(gstPct)
+                    .cgst(halfGst).sgst(halfGst).igst(BigDecimal.ZERO)
+                    .totalAmount(totalAmount)
+                    .build();
+
+            if (req.getProductId() != null) {
+                item.setProduct(productRepository.getReferenceById(req.getProductId()));
+            }
+            items.add(item);
+        }
+        return items;
+    }
+
+    private String computeInvoiceStatus(BigDecimal paid, BigDecimal total, String paymentMode) {
+        if ("CREDIT".equals(paymentMode) && paid.compareTo(BigDecimal.ZERO) == 0) return "ISSUED";
+        if (paid.compareTo(BigDecimal.ZERO) == 0) return "ISSUED";
+        if (paid.compareTo(total) >= 0) return "PAID";
+        return "PARTIALLY_PAID";
+    }
+
+    private InvoiceResponse buildFullResponse(Invoice invoice) {
+        InvoiceResponse response = billingMapper.toInvoiceResponse(invoice);
+        if (invoice.getItems() != null) {
+            response.setItems(invoice.getItems().stream()
+                    .map(billingMapper::toItemResponse).collect(Collectors.toList()));
+            response.setItemCount(invoice.getItems().size());
+        }
+        return response;
+    }
+
+    private EstimateResponse buildEstimateResponse(Estimate estimate) {
+        EstimateResponse response = billingMapper.toEstimateResponse(estimate);
+        if (estimate.getItems() != null) {
+            response.setItems(estimate.getItems().stream()
+                    .map(billingMapper::toEstimateItemResponse).collect(Collectors.toList()));
+            response.setItemCount(estimate.getItems().size());
+        }
+        return response;
+    }
+
+    private void validatePaymentMode(String mode, Set<String> allowed) {
+        if (!allowed.contains(mode)) {
+            throw new BusinessException("Invalid payment mode: " + mode, "INVALID_PAYMENT_MODE");
+        }
+    }
+
+    private Invoice findActiveInvoice(UUID shopId, UUID invoiceId) {
+        return invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
+                .filter(i -> !i.isDeleted())
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
+    }
+}

@@ -1,0 +1,23 @@
+spring:
+  jpa:
+    show-sql: false
+
+  flyway:
+    clean-disabled: true
+
+server:
+  ssl:
+    enabled: false
+
+logging:
+  level:
+    root: WARN
+    com.dukaanx: INFO
+    org.springframework.security: WARN
+    org.hibernate.SQL: WARN
+
+springdoc:
+  swagger-ui:
+    enabled: false
+  api-docs:
+    enabled: false
