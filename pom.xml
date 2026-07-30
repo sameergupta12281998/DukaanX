@@ -26,6 +26,7 @@
         <springdoc.version>2.7.0</springdoc.version>
         <bucket4j.version>8.10.1</bucket4j.version>
         <user-agent-parser.version>1.6.0</user-agent-parser.version>
+        <openhtmltopdf.version>1.0.10</openhtmltopdf.version>
     </properties>
 
     <dependencies>
@@ -139,6 +140,13 @@
         <dependency>
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-lang3</artifactId>
+        </dependency>
+
+        <!-- OpenHTMLtoPDF for GST invoice PDF generation -->
+        <dependency>
+            <groupId>com.openhtmltopdf</groupId>
+            <artifactId>openhtmltopdf-pdfbox</artifactId>
+            <version>${openhtmltopdf.version}</version>
         </dependency>
 
         <!-- Micrometer for Prometheus -->

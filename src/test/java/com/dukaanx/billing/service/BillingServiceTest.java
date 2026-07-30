@@ -2,6 +2,7 @@ package com.dukaanx.billing.service;
 
 import com.dukaanx.billing.dto.InvoiceRequest;
 import com.dukaanx.billing.dto.InvoiceItemRequest;
+import com.dukaanx.billing.dto.InvoiceResponse;
 import com.dukaanx.billing.dto.RecordInvoicePaymentRequest;
 import com.dukaanx.billing.entity.Invoice;
 import com.dukaanx.billing.entity.InvoiceItem;
@@ -81,7 +82,7 @@ class BillingServiceTest {
                 .grandTotal(BigDecimal.valueOf(100)).paidAmount(BigDecimal.valueOf(100))
                 .balanceAmount(BigDecimal.ZERO).build();
         when(invoiceRepository.save(any())).thenReturn(saved);
-        when(billingMapper.toInvoiceResponse(any())).thenReturn(null);
+        when(billingMapper.toInvoiceResponse(any())).thenReturn(InvoiceResponse.builder().build());
 
         billingService.createInvoice(shopId, req);
 
@@ -109,7 +110,7 @@ class BillingServiceTest {
                     .build();
             return i;
         });
-        when(billingMapper.toInvoiceResponse(any())).thenReturn(null);
+        when(billingMapper.toInvoiceResponse(any())).thenReturn(InvoiceResponse.builder().build());
 
         billingService.createInvoice(shopId, req);
 

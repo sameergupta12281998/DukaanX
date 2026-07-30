@@ -29,4 +29,12 @@ public interface PurchaseService {
     PurchaseResponse createPurchase(UUID shopId, PurchaseRequest request);
 
     void deletePurchase(UUID shopId, UUID purchaseId, String reason);
+
+    // Purchase Return
+    PurchaseReturnResponse createPurchaseReturn(UUID shopId, UUID purchaseId,
+            PurchaseReturnRequest request);
+
+    PurchaseReturnResponse getPurchaseReturn(UUID shopId, UUID returnId);
+
+    PagedResponse<PurchaseReturnResponse> getPurchaseReturns(UUID shopId, Pageable pageable);
 }

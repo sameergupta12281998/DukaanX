@@ -77,4 +77,24 @@ public class ReportController {
         return ResponseEntity.ok(ApiResponse.success(
                 reportService.getStockReport(principal.getShopId())));
     }
+
+    @GetMapping("/gst")
+    @Operation(summary = "GST report: CGST/SGST/IGST collected, GST vs non-GST invoice split, net payable")
+    public ResponseEntity<ApiResponse<GstReport>> getGstReport(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(
+                reportService.getGstReport(principal.getShopId(), startDate, endDate)));
+    }
+
+    @GetMapping("/deleted-bills")
+    @Operation(summary = "Deleted invoices report for a date range")
+    public ResponseEntity<ApiResponse<DeletedBillsReport>> getDeletedBillsReport(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(
+                reportService.getDeletedBillsReport(principal.getShopId(), startDate, endDate)));
+    }
 }

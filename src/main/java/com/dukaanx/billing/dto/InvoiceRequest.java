@@ -24,6 +24,9 @@ public class InvoiceRequest {
             message = "Invalid GST number format")
     private String customerGst;
 
+    @Size(max = 100)
+    private String placeOfSupply;
+
     @NotNull
     private LocalDate invoiceDate;
 

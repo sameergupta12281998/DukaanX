@@ -48,6 +48,9 @@ public class Estimate extends AuditableEntity {
     @Column(name = "customer_mobile", length = 15)
     private String customerMobile;
 
+    @Column(name = "place_of_supply", length = 100)
+    private String placeOfSupply;
+
     @Column(precision = 14, scale = 2)
     @Builder.Default
     private BigDecimal subtotal = BigDecimal.ZERO;

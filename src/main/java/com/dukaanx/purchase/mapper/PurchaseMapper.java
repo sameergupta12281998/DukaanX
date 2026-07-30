@@ -3,6 +3,8 @@ package com.dukaanx.purchase.mapper;
 import com.dukaanx.purchase.dto.*;
 import com.dukaanx.purchase.entity.Purchase;
 import com.dukaanx.purchase.entity.PurchaseItem;
+import com.dukaanx.purchase.entity.PurchaseReturn;
+import com.dukaanx.purchase.entity.PurchaseReturnItem;
 import com.dukaanx.purchase.entity.Supplier;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
@@ -22,6 +24,16 @@ public interface PurchaseMapper {
     PurchaseItemResponse toItemResponse(PurchaseItem item);
 
     SupplierResponse toSupplierResponse(Supplier supplier);
+
+    @Mapping(target = "purchaseId", source = "purchase.id")
+    @Mapping(target = "purchaseNumber", source = "purchase.purchaseNumber")
+    @Mapping(target = "supplierId", source = "supplier.id")
+    @Mapping(target = "itemCount", expression = "java(purchaseReturn.getItems() != null ? purchaseReturn.getItems().size() : 0)")
+    PurchaseReturnResponse toPurchaseReturnResponse(PurchaseReturn purchaseReturn);
+
+    @Mapping(target = "purchaseItemId", source = "purchaseItem.id")
+    @Mapping(target = "productId", source = "product.id")
+    PurchaseReturnItemResponse toReturnItemResponse(PurchaseReturnItem item);
 
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "shop", ignore = true)

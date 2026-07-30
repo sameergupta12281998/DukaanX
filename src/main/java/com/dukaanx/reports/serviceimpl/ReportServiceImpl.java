@@ -10,9 +10,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.dukaanx.billing.entity.Invoice;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -143,6 +146,56 @@ public class ReportServiceImpl implements ReportService {
                 .outOfStockCount(outOfStock)
                 .totalStockValue(stockValue)
                 .lowStockItems(lowStockItems)
+                .build();
+    }
+
+    @Override
+    public GstReport getGstReport(UUID shopId, LocalDate startDate, LocalDate endDate) {
+        long gstCount = invoiceRepository.countGstInvoicesByShopAndDateRange(shopId, startDate, endDate);
+        long totalCount = invoiceRepository.countByShopIdAndDateRange(shopId, startDate, endDate);
+        BigDecimal taxableAmount = invoiceRepository.sumTaxableAmountByShopAndDateRange(
+                shopId, startDate, endDate);
+        Object[] breakdown = invoiceRepository.sumGstBreakdownByShopAndDateRange(
+                shopId, startDate, endDate);
+        BigDecimal cgst = (BigDecimal) breakdown[0];
+        BigDecimal sgst = (BigDecimal) breakdown[1];
+        BigDecimal igst = (BigDecimal) breakdown[2];
+        BigDecimal outputGst = cgst.add(sgst).add(igst);
+        BigDecimal inputGst = purchaseRepository.sumGstByShopAndDateRange(shopId, startDate, endDate);
+
+        return GstReport.builder()
+                .startDate(startDate).endDate(endDate)
+                .gstInvoiceCount(gstCount).nonGstInvoiceCount(totalCount - gstCount)
+                .taxableAmount(taxableAmount)
+                .cgst(cgst).sgst(sgst).igst(igst).outputGst(outputGst)
+                .inputGst(inputGst)
+                .netGstPayable(outputGst.subtract(inputGst).max(BigDecimal.ZERO))
+                .build();
+    }
+
+    @Override
+    public DeletedBillsReport getDeletedBillsReport(UUID shopId, LocalDate startDate, LocalDate endDate) {
+        LocalDateTime start = startDate.atStartOfDay();
+        LocalDateTime end = endDate.atTime(23, 59, 59);
+        List<Invoice> deleted = invoiceRepository.findDeletedByShopAndDateRange(shopId, start, end);
+        BigDecimal totalAmount = invoiceRepository.sumGrandTotalOfDeletedByShopAndDateRange(
+                shopId, start, end);
+
+        List<DeletedBillsReport.DeletedBillEntry> entries = deleted.stream()
+                .map(i -> DeletedBillsReport.DeletedBillEntry.builder()
+                        .invoiceNumber(i.getInvoiceNumber())
+                        .customerName(i.getCustomerName())
+                        .grandTotal(i.getGrandTotal())
+                        .deletionReason(i.getDeletionReason())
+                        .deletedAt(i.getDeletedAt())
+                        .build())
+                .collect(Collectors.toList());
+
+        return DeletedBillsReport.builder()
+                .startDate(startDate).endDate(endDate)
+                .deletedCount(entries.size())
+                .totalAmount(totalAmount)
+                .bills(entries)
                 .build();
     }
 }

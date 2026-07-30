@@ -8,6 +8,7 @@ import com.dukaanx.billing.repository.EstimateRepository;
 import com.dukaanx.billing.repository.InvoiceRepository;
 import com.dukaanx.billing.service.BillingService;
 import com.dukaanx.billing.specification.InvoiceSpecification;
+import com.dukaanx.billing.util.InvoicePdfGenerator;
 import com.dukaanx.common.exception.BusinessException;
 import com.dukaanx.common.exception.ResourceNotFoundException;
 import com.dukaanx.common.response.PagedResponse;
@@ -57,6 +58,7 @@ public class BillingServiceImpl implements BillingService {
     private final BillingMapper billingMapper;
     private final AuditService auditService;
     private final SubscriptionGuard subscriptionGuard;
+    private final InvoicePdfGenerator invoicePdfGenerator;
 
     // ── Invoice ─────────────────────────────────────────────────
 
@@ -83,7 +85,8 @@ public class BillingServiceImpl implements BillingService {
         }
 
         String invoiceNumber = shopService.generateNextInvoiceNumber(shopId);
-        List<InvoiceItem> items = buildInvoiceItems(request.getItems(), request.isGstInvoice());
+        boolean interState = resolveInterState(shop, customer, request.getPlaceOfSupply());
+        List<InvoiceItem> items = buildInvoiceItems(request.getItems(), request.isGstInvoice(), interState);
 
         BigDecimal subtotal = items.stream().map(i -> i.getUnitPrice()
                 .multiply(i.getQuantity()).subtract(i.getDiscountAmount()))
@@ -116,6 +119,7 @@ public class BillingServiceImpl implements BillingService {
                 .customerName(customerName)
                 .customerMobile(customerMobile)
                 .customerGst(request.getCustomerGst())
+                .placeOfSupply(request.getPlaceOfSupply())
                 .subtotal(subtotal)
                 .discountAmount(discountAmount)
                 .taxableAmount(taxableAmount)
@@ -326,8 +330,8 @@ public class BillingServiceImpl implements BillingService {
     public byte[] generateInvoicePdf(UUID shopId, UUID invoiceId) {
         Invoice invoice = invoiceRepository.findByIdAndShopIdWithItems(invoiceId, shopId)
                 .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
-        // PDF generation is outside scope of this module — returns placeholder
-        return ("Invoice PDF placeholder for " + invoice.getInvoiceNumber()).getBytes();
+        Shop shop = shopService.getShopEntity(shopId);
+        return invoicePdfGenerator.generate(invoice, shop);
     }
 
     @Override
@@ -361,8 +365,9 @@ public class BillingServiceImpl implements BillingService {
         }
 
         String estimateNumber = shopService.generateNextEstimateNumber(shopId);
+        boolean interState = resolveInterState(shop, customer, request.getPlaceOfSupply());
         List<InvoiceItem> invoiceItems = buildInvoiceItems(request.getItems(),
-                request.isGstInvoice());
+                request.isGstInvoice(), interState);
 
         BigDecimal subtotal = invoiceItems.stream()
                 .map(i -> i.getUnitPrice().multiply(i.getQuantity()))
@@ -399,6 +404,7 @@ public class BillingServiceImpl implements BillingService {
                 .validUntil(request.getValidUntil())
                 .customerName(customerName)
                 .customerMobile(customerMobile)
+                .placeOfSupply(request.getPlaceOfSupply())
                 .subtotal(subtotal)
                 .discountAmount(discountAmount)
                 .totalGst(totalGst)
@@ -458,7 +464,10 @@ public class BillingServiceImpl implements BillingService {
                     "INVALID_ESTIMATE_STATUS");
 
         estimate.getItems().clear();
-        List<InvoiceItem> newItems = buildInvoiceItems(request.getItems(), request.isGstInvoice());
+        boolean interState = resolveInterState(estimate.getShop(), estimate.getCustomer(),
+                request.getPlaceOfSupply());
+        List<InvoiceItem> newItems = buildInvoiceItems(request.getItems(), request.isGstInvoice(),
+                interState);
         List<EstimateItem> estimateItems = newItems.stream()
                 .map(i -> EstimateItem.builder()
                         .estimate(estimate).product(i.getProduct())
@@ -485,6 +494,7 @@ public class BillingServiceImpl implements BillingService {
         estimate.setGrandTotal(subtotal.subtract(discountAmount).add(totalGst));
         estimate.setEstimateDate(request.getEstimateDate());
         estimate.setValidUntil(request.getValidUntil());
+        estimate.setPlaceOfSupply(request.getPlaceOfSupply());
         estimate.setNotes(request.getNotes());
         Estimate saved = estimateRepository.save(estimate);
         return buildEstimateResponse(saved);
@@ -505,6 +515,7 @@ public class BillingServiceImpl implements BillingService {
                 ? estimate.getCustomer().getId() : null);
         invoiceRequest.setCustomerName(estimate.getCustomerName());
         invoiceRequest.setCustomerMobile(estimate.getCustomerMobile());
+        invoiceRequest.setPlaceOfSupply(estimate.getPlaceOfSupply());
         invoiceRequest.setInvoiceDate(request.getInvoiceDate());
         invoiceRequest.setGstInvoice(estimate.isGstInvoice());
         invoiceRequest.setPaymentMode(request.getPaymentMode());
@@ -548,7 +559,7 @@ public class BillingServiceImpl implements BillingService {
     // ── Helpers ──────────────────────────────────────────────────
 
     private List<InvoiceItem> buildInvoiceItems(List<InvoiceItemRequest> requests,
-                                                 boolean gstInvoice) {
+                                                 boolean gstInvoice, boolean interState) {
         List<InvoiceItem> items = new ArrayList<>();
         for (InvoiceItemRequest req : requests) {
             BigDecimal qty = req.getQuantity();
@@ -564,8 +575,20 @@ public class BillingServiceImpl implements BillingService {
                     ? req.getGstPercent() : BigDecimal.ZERO;
             BigDecimal gstAmt = taxable.multiply(gstPct)
                     .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
-            // Split CGST/SGST equally (intra-state); IGST = 0
-            BigDecimal halfGst = gstAmt.divide(TWO, 2, RoundingMode.HALF_UP);
+
+            BigDecimal cgst, sgst, igst;
+            if (interState) {
+                // Inter-state supply: full amount as IGST
+                cgst = BigDecimal.ZERO;
+                sgst = BigDecimal.ZERO;
+                igst = gstAmt;
+            } else {
+                // Intra-state supply: split equally into CGST + SGST
+                BigDecimal halfGst = gstAmt.divide(TWO, 2, RoundingMode.HALF_UP);
+                cgst = halfGst;
+                sgst = halfGst;
+                igst = BigDecimal.ZERO;
+            }
             BigDecimal totalAmount = taxable.add(gstAmt);
 
             InvoiceItem item = InvoiceItem.builder()
@@ -578,7 +601,7 @@ public class BillingServiceImpl implements BillingService {
                     .discountAmount(discountAmt)
                     .taxableAmount(taxable)
                     .gstPercent(gstPct)
-                    .cgst(halfGst).sgst(halfGst).igst(BigDecimal.ZERO)
+                    .cgst(cgst).sgst(sgst).igst(igst)
                     .totalAmount(totalAmount)
                     .build();
 
@@ -588,6 +611,21 @@ public class BillingServiceImpl implements BillingService {
             items.add(item);
         }
         return items;
+    }
+
+    /**
+     * Inter-state supply if the resolved place of supply differs from the shop's
+     * home state. GST is not charged on invoices below without a place of supply
+     * resolved (defaults to intra-state, i.e. CGST+SGST).
+     */
+    private boolean resolveInterState(Shop shop, Customer customer, String requestedPlaceOfSupply) {
+        String shopState = shop.getState();
+        if (shopState == null || shopState.isBlank()) return false;
+        String placeOfSupply = (requestedPlaceOfSupply != null && !requestedPlaceOfSupply.isBlank())
+                ? requestedPlaceOfSupply
+                : (customer != null ? customer.getState() : null);
+        if (placeOfSupply == null || placeOfSupply.isBlank()) return false;
+        return !shopState.trim().equalsIgnoreCase(placeOfSupply.trim());
     }
 
     private String computeInvoiceStatus(BigDecimal paid, BigDecimal total, String paymentMode) {

@@ -16,4 +16,8 @@ public interface ReportService {
     ProfitLossReport getProfitLossReport(UUID shopId, LocalDate startDate, LocalDate endDate);
 
     StockReport getStockReport(UUID shopId);
+
+    GstReport getGstReport(UUID shopId, LocalDate startDate, LocalDate endDate);
+
+    DeletedBillsReport getDeletedBillsReport(UUID shopId, LocalDate startDate, LocalDate endDate);
 }

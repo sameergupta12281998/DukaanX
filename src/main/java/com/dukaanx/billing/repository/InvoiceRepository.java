@@ -10,6 +10,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -103,4 +104,54 @@ public interface InvoiceRepository
     List<Object[]> dailySalesByShopAndDateRange(@Param("shopId") UUID shopId,
                                                  @Param("start") LocalDate start,
                                                  @Param("end") LocalDate end);
+
+    @Query("""
+            SELECT COALESCE(SUM(i.taxableAmount), 0) FROM Invoice i
+            WHERE i.shop.id = :shopId AND i.deleted = false
+              AND i.status <> 'CANCELLED'
+              AND i.invoiceDate BETWEEN :start AND :end
+            """)
+    BigDecimal sumTaxableAmountByShopAndDateRange(@Param("shopId") UUID shopId,
+                                                   @Param("start") LocalDate start,
+                                                   @Param("end") LocalDate end);
+
+    @Query("""
+            SELECT COALESCE(SUM(i.cgst), 0), COALESCE(SUM(i.sgst), 0), COALESCE(SUM(i.igst), 0)
+            FROM Invoice i
+            WHERE i.shop.id = :shopId AND i.deleted = false
+              AND i.status <> 'CANCELLED'
+              AND i.invoiceDate BETWEEN :start AND :end
+            """)
+    Object[] sumGstBreakdownByShopAndDateRange(@Param("shopId") UUID shopId,
+                                                @Param("start") LocalDate start,
+                                                @Param("end") LocalDate end);
+
+    @Query("""
+            SELECT COUNT(i) FROM Invoice i
+            WHERE i.shop.id = :shopId AND i.deleted = false
+              AND i.status <> 'CANCELLED' AND i.gstInvoice = true
+              AND i.invoiceDate BETWEEN :start AND :end
+            """)
+    long countGstInvoicesByShopAndDateRange(@Param("shopId") UUID shopId,
+                                             @Param("start") LocalDate start,
+                                             @Param("end") LocalDate end);
+
+    @Query("""
+            SELECT i FROM Invoice i
+            WHERE i.shop.id = :shopId AND i.deleted = true
+              AND i.deletedAt BETWEEN :start AND :end
+            ORDER BY i.deletedAt DESC
+            """)
+    List<Invoice> findDeletedByShopAndDateRange(@Param("shopId") UUID shopId,
+                                                 @Param("start") LocalDateTime start,
+                                                 @Param("end") LocalDateTime end);
+
+    @Query("""
+            SELECT COALESCE(SUM(i.grandTotal), 0) FROM Invoice i
+            WHERE i.shop.id = :shopId AND i.deleted = true
+              AND i.deletedAt BETWEEN :start AND :end
+            """)
+    BigDecimal sumGrandTotalOfDeletedByShopAndDateRange(@Param("shopId") UUID shopId,
+                                                         @Param("start") LocalDateTime start,
+                                                         @Param("end") LocalDateTime end);
 }

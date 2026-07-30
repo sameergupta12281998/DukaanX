@@ -10,9 +10,13 @@ import com.dukaanx.inventory.service.InventoryService;
 import com.dukaanx.purchase.dto.*;
 import com.dukaanx.purchase.entity.Purchase;
 import com.dukaanx.purchase.entity.PurchaseItem;
+import com.dukaanx.purchase.entity.PurchaseReturn;
+import com.dukaanx.purchase.entity.PurchaseReturnItem;
 import com.dukaanx.purchase.entity.Supplier;
 import com.dukaanx.purchase.mapper.PurchaseMapper;
+import com.dukaanx.purchase.repository.PurchaseItemRepository;
 import com.dukaanx.purchase.repository.PurchaseRepository;
+import com.dukaanx.purchase.repository.PurchaseReturnRepository;
 import com.dukaanx.purchase.repository.SupplierRepository;
 import com.dukaanx.purchase.service.PurchaseService;
 import com.dukaanx.shop.repository.ShopRepository;
@@ -41,6 +45,8 @@ public class PurchaseServiceImpl implements PurchaseService {
             Set.of("CASH", "UPI", "CARD", "BANK_TRANSFER", "CHEQUE", "CREDIT");
 
     private final PurchaseRepository purchaseRepository;
+    private final PurchaseItemRepository purchaseItemRepository;
+    private final PurchaseReturnRepository purchaseReturnRepository;
     private final SupplierRepository supplierRepository;
     private final ShopRepository shopRepository;
     private final ProductRepository productRepository;
@@ -240,6 +246,137 @@ public class PurchaseServiceImpl implements PurchaseService {
         purchaseRepository.save(purchase);
         auditService.log("PURCHASE_DELETED", "Purchase", purchaseId.toString(),
                 "Deleted purchase " + purchase.getPurchaseNumber() + ": " + reason);
+    }
+
+    // ── Purchase Return ─────────────────────────────────────────
+
+    @Override
+    @Transactional
+    public PurchaseReturnResponse createPurchaseReturn(UUID shopId, UUID purchaseId,
+                                                         PurchaseReturnRequest request) {
+        subscriptionGuard.requireActive(shopId);
+        Purchase purchase = purchaseRepository.findByIdAndShopIdWithItems(purchaseId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Purchase not found"));
+        if (purchase.isDeleted()) {
+            throw new BusinessException("Cannot return items from a deleted purchase",
+                    "PURCHASE_DELETED");
+        }
+
+        List<PurchaseReturnItem> returnItems = new ArrayList<>();
+        for (PurchaseReturnItemRequest itemReq : request.getItems()) {
+            PurchaseItem purchaseItem = purchaseItemRepository
+                    .findByIdAndPurchaseIdAndShopId(itemReq.getPurchaseItemId(), purchaseId, shopId)
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "Purchase item not found: " + itemReq.getPurchaseItemId()));
+
+            BigDecimal alreadyReturned = purchaseReturnRepository
+                    .sumReturnedQuantityByPurchaseItem(shopId, purchaseItem.getId());
+            BigDecimal availableToReturn = purchaseItem.getQuantity().subtract(alreadyReturned);
+            if (itemReq.getQuantity().compareTo(availableToReturn) > 0) {
+                throw new BusinessException(
+                        "Return quantity " + itemReq.getQuantity() + " exceeds available quantity "
+                                + availableToReturn + " for " + purchaseItem.getProductName(),
+                        "RETURN_QUANTITY_EXCEEDS_PURCHASED");
+            }
+
+            BigDecimal gstAmt = purchaseItem.getGstPercent().compareTo(BigDecimal.ZERO) > 0
+                    ? purchaseItem.getUnitPrice().multiply(itemReq.getQuantity())
+                            .multiply(purchaseItem.getGstPercent())
+                            .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+            BigDecimal lineTotal = purchaseItem.getUnitPrice().multiply(itemReq.getQuantity())
+                    .add(gstAmt);
+
+            PurchaseReturnItem returnItem = PurchaseReturnItem.builder()
+                    .purchaseItem(purchaseItem)
+                    .product(purchaseItem.getProduct())
+                    .productName(purchaseItem.getProductName())
+                    .unit(purchaseItem.getUnit())
+                    .quantity(itemReq.getQuantity())
+                    .unitPrice(purchaseItem.getUnitPrice())
+                    .gstPercent(purchaseItem.getGstPercent())
+                    .gstAmount(gstAmt)
+                    .totalAmount(lineTotal)
+                    .build();
+            returnItems.add(returnItem);
+        }
+
+        BigDecimal subtotal = returnItems.stream()
+                .map(i -> i.getUnitPrice().multiply(i.getQuantity()))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalGst = returnItems.stream().map(PurchaseReturnItem::getGstAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal grandTotal = subtotal.add(totalGst);
+
+        PurchaseReturn purchaseReturn = PurchaseReturn.builder()
+                .shop(purchase.getShop())
+                .purchase(purchase)
+                .supplier(purchase.getSupplier())
+                .returnNumber(generateReturnNumber(shopId))
+                .returnDate(request.getReturnDate())
+                .supplierName(purchase.getSupplierName())
+                .reason(request.getReason())
+                .subtotal(subtotal).totalGst(totalGst).grandTotal(grandTotal)
+                .build();
+
+        for (PurchaseReturnItem item : returnItems) {
+            item.setPurchaseReturn(purchaseReturn);
+        }
+        purchaseReturn.getItems().addAll(returnItems);
+        purchaseReturn = purchaseReturnRepository.save(purchaseReturn);
+
+        // Reverse stock for returned quantities
+        for (PurchaseReturnItem item : returnItems) {
+            if (item.getProduct() != null) {
+                inventoryService.reduceStock(shopId, item.getProduct().getId(),
+                        item.getQuantity(), "PURCHASE_RETURN", purchaseReturn.getId());
+            }
+        }
+
+        // Reduce supplier payable by the returned amount
+        Supplier supplier = purchase.getSupplier();
+        if (supplier != null) {
+            supplier.setOutstandingPayable(
+                    supplier.getOutstandingPayable().subtract(grandTotal).max(BigDecimal.ZERO));
+            supplierRepository.save(supplier);
+        }
+
+        auditService.log("PURCHASE_RETURN_CREATED", "PurchaseReturn",
+                purchaseReturn.getId().toString(),
+                "Created return " + purchaseReturn.getReturnNumber() + " for purchase "
+                        + purchase.getPurchaseNumber() + " — ₹" + grandTotal);
+        return buildFullReturnResponse(purchaseReturn);
+    }
+
+    @Override
+    public PurchaseReturnResponse getPurchaseReturn(UUID shopId, UUID returnId) {
+        PurchaseReturn purchaseReturn = purchaseReturnRepository
+                .findByIdAndShopIdWithItems(returnId, shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Purchase return not found"));
+        return buildFullReturnResponse(purchaseReturn);
+    }
+
+    @Override
+    public PagedResponse<PurchaseReturnResponse> getPurchaseReturns(UUID shopId, Pageable pageable) {
+        Page<PurchaseReturn> page = purchaseReturnRepository
+                .findByShopIdAndDeletedFalseOrderByReturnDateDesc(shopId, pageable);
+        return PagedResponse.of(page, page.stream()
+                .map(this::buildFullReturnResponse).collect(Collectors.toList()));
+    }
+
+    private PurchaseReturnResponse buildFullReturnResponse(PurchaseReturn purchaseReturn) {
+        PurchaseReturnResponse response = purchaseMapper.toPurchaseReturnResponse(purchaseReturn);
+        if (purchaseReturn.getItems() != null) {
+            response.setItems(purchaseReturn.getItems().stream()
+                    .map(purchaseMapper::toReturnItemResponse).collect(Collectors.toList()));
+            response.setItemCount(purchaseReturn.getItems().size());
+        }
+        return response;
+    }
+
+    private String generateReturnNumber(UUID shopId) {
+        long count = purchaseReturnRepository.countByShopId(shopId) + 1;
+        return String.format("RET-%05d", count);
     }
 
     // ── Helpers ──────────────────────────────────────────────────

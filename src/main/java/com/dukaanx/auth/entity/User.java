@@ -15,6 +15,7 @@ import java.util.UUID;
         @Index(name = "idx_users_email", columnList = "email"),
         @Index(name = "idx_users_mobile", columnList = "mobile")
 })
+
 @Getter
 @Setter
 @Builder

@@ -5,6 +5,8 @@ import com.dukaanx.common.response.ApiResponse;
 import com.dukaanx.common.response.PagedResponse;
 import com.dukaanx.purchase.dto.PurchaseRequest;
 import com.dukaanx.purchase.dto.PurchaseResponse;
+import com.dukaanx.purchase.dto.PurchaseReturnRequest;
+import com.dukaanx.purchase.dto.PurchaseReturnResponse;
 import com.dukaanx.purchase.dto.PurchaseSummaryResponse;
 import com.dukaanx.purchase.service.PurchaseService;
 import com.dukaanx.security.UserPrincipal;
@@ -77,5 +79,38 @@ public class PurchaseController {
             @AuthenticationPrincipal UserPrincipal principal) {
         purchaseService.deletePurchase(principal.getShopId(), purchaseId, reason);
         return ResponseEntity.ok(ApiResponse.success("Purchase deleted and stock reversed"));
+    }
+
+    @PostMapping("/{purchaseId}/returns")
+    @Operation(summary = "Return purchased items to supplier (stock and payable adjusted)")
+    public ResponseEntity<ApiResponse<PurchaseReturnResponse>> createPurchaseReturn(
+            @PathVariable UUID purchaseId,
+            @Valid @RequestBody PurchaseReturnRequest request,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        PurchaseReturnResponse response = purchaseService.createPurchaseReturn(
+                principal.getShopId(), purchaseId, request);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success("Purchase return recorded", response));
+    }
+
+    @GetMapping("/returns")
+    @Operation(summary = "List purchase returns")
+    public ResponseEntity<ApiResponse<PagedResponse<PurchaseReturnResponse>>> getPurchaseReturns(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        PagedResponse<PurchaseReturnResponse> response = purchaseService.getPurchaseReturns(
+                principal.getShopId(),
+                PageRequest.of(page, Math.min(size, AppConstants.MAX_PAGE_SIZE)));
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @GetMapping("/returns/{returnId}")
+    @Operation(summary = "Get a purchase return with line items")
+    public ResponseEntity<ApiResponse<PurchaseReturnResponse>> getPurchaseReturn(
+            @PathVariable UUID returnId,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(
+                purchaseService.getPurchaseReturn(principal.getShopId(), returnId)));
     }
 }

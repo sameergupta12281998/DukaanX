@@ -17,6 +17,7 @@ public class InvoiceResponse {
     private String customerName;
     private String customerMobile;
     private String customerGst;
+    private String placeOfSupply;
     private LocalDate invoiceDate;
     private LocalDate dueDate;
     private BigDecimal subtotal;

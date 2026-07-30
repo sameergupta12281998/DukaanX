@@ -16,6 +16,7 @@ public class EstimateResponse {
     private UUID customerId;
     private String customerName;
     private String customerMobile;
+    private String placeOfSupply;
     private LocalDate estimateDate;
     private LocalDate validUntil;
     private BigDecimal subtotal;

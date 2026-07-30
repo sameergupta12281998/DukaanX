@@ -19,6 +19,9 @@ public class EstimateRequest {
     @Size(max = 15)
     private String customerMobile;
 
+    @Size(max = 100)
+    private String placeOfSupply;
+
     @NotNull
     private LocalDate estimateDate;
 

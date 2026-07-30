@@ -54,6 +54,9 @@ public class Invoice extends AuditableEntity {
     @Column(name = "customer_gst", length = 20)
     private String customerGst;
 
+    @Column(name = "place_of_supply", length = 100)
+    private String placeOfSupply;
+
     @Column(precision = 14, scale = 2, nullable = false)
     @Builder.Default
     private BigDecimal subtotal = BigDecimal.ZERO;
