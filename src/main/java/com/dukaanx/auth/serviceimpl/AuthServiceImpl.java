@@ -15,6 +15,7 @@ import com.dukaanx.security.JwtTokenProvider;
 import com.dukaanx.security.UserPrincipal;
 import com.dukaanx.shop.entity.Shop;
 import com.dukaanx.shop.repository.ShopRepository;
+import com.dukaanx.subscription.service.SubscriptionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,6 +47,7 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     private final NotificationService notificationService;
     private final StringRedisTemplate redisTemplate;
+    private final SubscriptionService subscriptionService;
 
     @Value("${app.otp.expiry-minutes}")
     private int otpExpiryMinutes;
@@ -90,6 +92,7 @@ public class AuthServiceImpl implements AuthService {
                 .status("ACTIVE")
                 .build();
         shop = shopRepository.save(shop);
+        subscriptionService.createTrialSubscription(shop.getId());
 
         UserPrincipal principal = buildPrincipal(user, shop.getId());
         String accessToken = jwtTokenProvider.generateAccessToken(principal);

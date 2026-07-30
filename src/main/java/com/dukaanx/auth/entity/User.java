@@ -58,6 +58,6 @@ public class User extends AuditableEntity {
     @Column(name = "password_changed_at")
     private Instant passwordChangedAt;
 
-    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    @OneToOne(mappedBy = "user", fetch = FetchType.LAZY)
     private Shop shop;
 }

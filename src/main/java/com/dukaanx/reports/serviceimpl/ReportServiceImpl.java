@@ -156,7 +156,7 @@ public class ReportServiceImpl implements ReportService {
         BigDecimal taxableAmount = invoiceRepository.sumTaxableAmountByShopAndDateRange(
                 shopId, startDate, endDate);
         Object[] breakdown = invoiceRepository.sumGstBreakdownByShopAndDateRange(
-                shopId, startDate, endDate);
+                shopId, startDate, endDate).get(0);
         BigDecimal cgst = (BigDecimal) breakdown[0];
         BigDecimal sgst = (BigDecimal) breakdown[1];
         BigDecimal igst = (BigDecimal) breakdown[2];

@@ -12,6 +12,7 @@ import com.dukaanx.notification.service.NotificationService;
 import com.dukaanx.security.JwtTokenProvider;
 import com.dukaanx.shop.entity.Shop;
 import com.dukaanx.shop.repository.ShopRepository;
+import com.dukaanx.subscription.service.SubscriptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,6 +46,7 @@ class AuthServiceTest {
     @Mock private NotificationService notificationService;
     @Mock private StringRedisTemplate redisTemplate;
     @Mock private ValueOperations<String, String> valueOperations;
+    @Mock private SubscriptionService subscriptionService;
 
     @InjectMocks
     private AuthServiceImpl authService;

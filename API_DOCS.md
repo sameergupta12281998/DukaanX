@@ -1506,6 +1506,7 @@ Create a new invoice/bill.
   "customerName": "Walk-in Customer",
   "customerMobile": "9876543210",
   "customerGst": null,
+  "placeOfSupply": "Maharashtra",
   "invoiceDate": "2026-06-30",
   "dueDate": "2026-07-15",
   "gstInvoice": false,
@@ -1544,6 +1545,7 @@ Create a new invoice/bill.
 - Stock is reduced for each product item (using internal `InventoryService.reduceStock`)
 - If `customerId` provided, outstanding balance is updated on customer ledger
 - `status` = `PAID` if paidAmount ≥ grandTotal, `PARTIALLY_PAID` if 0 < paidAmount < grandTotal, `ISSUED` if paidAmount = 0
+- **GST split:** if `placeOfSupply` differs from the shop's own `state` (set in Shop profile), the full GST amount is charged as `igst`. Otherwise it's split equally into `cgst` + `sgst`. If `placeOfSupply` is omitted, the customer's saved `state` is used (when `customerId` is linked); if neither is available, it defaults to intra-state (CGST+SGST).
 
 **Response `201`:** Full invoice object (see GET invoice).
 
@@ -1930,6 +1932,77 @@ Delete a purchase (stock is reversed).
 
 ---
 
+### POST `/v1/purchase/{purchaseId}/returns`
+Return specific purchased items to the supplier (partial or full). Stock is reduced by the returned quantity and the supplier's outstanding payable is decreased by the return amount.
+
+**Request Body:**
+```json
+{
+  "returnDate": "2026-07-30",
+  "reason": "5 units had a stitching defect",
+  "items": [
+    { "purchaseItemId": "uuid-of-line-item-in-the-purchase", "quantity": 5 }
+  ]
+}
+```
+
+**Validation:**
+- `items[].quantity` cannot exceed (purchased quantity − already returned quantity) for that line item; returns `409` with `errorCode: RETURN_QUANTITY_EXCEEDS_PURCHASED` otherwise.
+
+**Response `201`:**
+```json
+{
+  "success": true,
+  "message": "Purchase return recorded",
+  "data": {
+    "id": "uuid",
+    "returnNumber": "RET-00001",
+    "purchaseId": "uuid",
+    "purchaseNumber": "PUR-00012",
+    "supplierId": "uuid",
+    "supplierName": "Raj Distributors",
+    "returnDate": "2026-07-30",
+    "reason": "5 units had a stitching defect",
+    "subtotal": 1250.00,
+    "totalGst": 150.00,
+    "grandTotal": 1400.00,
+    "itemCount": 1,
+    "items": [
+      {
+        "id": "uuid",
+        "purchaseItemId": "uuid",
+        "productId": "uuid",
+        "productName": "Cotton Shirt",
+        "unit": "PCS",
+        "quantity": 5,
+        "unitPrice": 250.00,
+        "gstPercent": 12.00,
+        "gstAmount": 150.00,
+        "totalAmount": 1400.00
+      }
+    ],
+    "createdAt": "..."
+  }
+}
+```
+
+---
+
+### GET `/v1/purchase/returns`
+List purchase returns.
+
+**Query Params:** `page`, `size`  
+**Response `200`:** Paginated list of return objects (same shape as above).
+
+---
+
+### GET `/v1/purchase/returns/{returnId}`
+Get a single purchase return with line items.
+
+**Response `200`:** Full return object.
+
+---
+
 ## 9. Expense
 
 Base path: `/v1/expenses`  
@@ -2264,6 +2337,61 @@ Current inventory stock report — low stock items, out-of-stock count, and tota
         "currentStock": 2.000,
         "lowStockAlert": 5.000,
         "sellingPrice": 12999.00
+      }
+    ]
+  }
+}
+```
+
+---
+
+### GET `/v1/reports/gst`
+GST report for a date range — CGST/SGST/IGST collected on sales, GST vs non-GST invoice split, and net GST payable after offsetting input GST paid on purchases. Useful for GSTR filing prep.
+
+**Query Params:** `startDate` (required), `endDate` (required)  
+**Response `200`:**
+```json
+{
+  "success": true,
+  "data": {
+    "startDate": "2026-07-01",
+    "endDate": "2026-07-31",
+    "gstInvoiceCount": 2,
+    "nonGstInvoiceCount": 0,
+    "taxableAmount": 1000.00,
+    "cgst": 30.00,
+    "sgst": 30.00,
+    "igst": 60.00,
+    "outputGst": 120.00,
+    "inputGst": 600.00,
+    "netGstPayable": 0.00
+  }
+}
+```
+`outputGst` = GST collected on sales (cgst+sgst+igst). `inputGst` = GST paid on purchases in the same range (input tax credit). `netGstPayable` = `outputGst - inputGst`, floored at 0.
+
+---
+
+### GET `/v1/reports/deleted-bills`
+List of soft-deleted invoices in a date range (filtered by deletion date), with total amount and reasons.
+
+**Query Params:** `startDate` (required), `endDate` (required)  
+**Response `200`:**
+```json
+{
+  "success": true,
+  "data": {
+    "startDate": "2026-07-01",
+    "endDate": "2026-07-31",
+    "deletedCount": 1,
+    "totalAmount": 560.00,
+    "bills": [
+      {
+        "invoiceNumber": "INV-00002",
+        "customerName": "Delhi Customer",
+        "grandTotal": 560.00,
+        "deletionReason": "Customer cancelled order",
+        "deletedAt": "2026-07-30T12:26:23.629"
       }
     ]
   }

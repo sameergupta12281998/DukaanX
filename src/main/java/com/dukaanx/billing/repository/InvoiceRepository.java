@@ -122,9 +122,9 @@ public interface InvoiceRepository
               AND i.status <> 'CANCELLED'
               AND i.invoiceDate BETWEEN :start AND :end
             """)
-    Object[] sumGstBreakdownByShopAndDateRange(@Param("shopId") UUID shopId,
-                                                @Param("start") LocalDate start,
-                                                @Param("end") LocalDate end);
+    List<Object[]> sumGstBreakdownByShopAndDateRange(@Param("shopId") UUID shopId,
+                                                      @Param("start") LocalDate start,
+                                                      @Param("end") LocalDate end);
 
     @Query("""
             SELECT COUNT(i) FROM Invoice i

@@ -16,12 +16,17 @@ import java.time.format.DateTimeFormatter;
 public class InvoicePdfGenerator {
 
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+    private static final String FONT_FAMILY = "NotoSans";
 
     public byte[] generate(Invoice invoice, Shop shop) {
         String html = buildHtml(invoice, shop);
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PdfRendererBuilder builder = new PdfRendererBuilder();
             builder.useFastMode();
+            builder.useFont(() -> getClass().getResourceAsStream("/fonts/NotoSans-Regular.ttf"),
+                    FONT_FAMILY, 400, PdfRendererBuilder.FontStyle.NORMAL, true);
+            builder.useFont(() -> getClass().getResourceAsStream("/fonts/NotoSans-Bold.ttf"),
+                    FONT_FAMILY, 700, PdfRendererBuilder.FontStyle.NORMAL, true);
             builder.withHtmlContent(html, null);
             builder.toStream(out);
             builder.run();
@@ -67,7 +72,7 @@ public class InvoicePdfGenerator {
 
         return """
                 <html><head><meta charset="UTF-8"/><style>
-                body { font-family: Helvetica, Arial, sans-serif; font-size: 12px; color: #222; }
+                body { font-family: "NotoSans", sans-serif; font-size: 12px; color: #222; }
                 .header { display: flex; justify-content: space-between; border-bottom: 2px solid #333; padding-bottom: 10px; }
                 .shop-name { font-size: 20px; font-weight: bold; }
                 .title { text-align: center; font-size: 16px; font-weight: bold; margin: 14px 0; text-transform: uppercase; }
