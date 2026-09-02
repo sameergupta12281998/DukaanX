@@ -5,6 +5,7 @@ import com.dukaanx.common.audit.AuditableEntity;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 @Entity
@@ -87,4 +88,12 @@ public class Shop extends AuditableEntity {
     @Column(name = "status", nullable = false, length = 20)
     @Builder.Default
     private String status = "ACTIVE";
+
+    @Column(name = "loyalty_enabled", nullable = false)
+    @Builder.Default
+    private boolean loyaltyEnabled = false;
+
+    @Column(name = "loyalty_rupees_per_point", precision = 10, scale = 2)
+    @Builder.Default
+    private BigDecimal loyaltyRupeesPerPoint = BigDecimal.valueOf(100);
 }

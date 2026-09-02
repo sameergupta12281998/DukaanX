@@ -1,0 +1,4 @@
+ALTER TABLE shops ADD COLUMN loyalty_enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE shops ADD COLUMN loyalty_rupees_per_point NUMERIC(10,2) NOT NULL DEFAULT 100;
+
+ALTER TABLE customers ADD COLUMN loyalty_points INTEGER NOT NULL DEFAULT 0;

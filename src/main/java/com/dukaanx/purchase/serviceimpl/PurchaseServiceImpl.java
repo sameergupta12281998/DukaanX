@@ -5,6 +5,8 @@ import com.dukaanx.common.exception.BusinessException;
 import com.dukaanx.common.exception.DuplicateResourceException;
 import com.dukaanx.common.exception.ResourceNotFoundException;
 import com.dukaanx.common.response.PagedResponse;
+import com.dukaanx.inventory.entity.ProductBatch;
+import com.dukaanx.inventory.repository.ProductBatchRepository;
 import com.dukaanx.inventory.repository.ProductRepository;
 import com.dukaanx.inventory.service.InventoryService;
 import com.dukaanx.purchase.dto.*;
@@ -50,6 +52,7 @@ public class PurchaseServiceImpl implements PurchaseService {
     private final SupplierRepository supplierRepository;
     private final ShopRepository shopRepository;
     private final ProductRepository productRepository;
+    private final ProductBatchRepository productBatchRepository;
     private final InventoryService inventoryService;
     private final PurchaseMapper purchaseMapper;
     private final AuditService auditService;
@@ -209,6 +212,17 @@ public class PurchaseServiceImpl implements PurchaseService {
             if (item.getProduct() != null) {
                 inventoryService.addStock(shopId, item.getProduct().getId(),
                         item.getQuantity(), "PURCHASE", purchase.getId());
+
+                if (item.getExpiryDate() != null) {
+                    productBatchRepository.save(ProductBatch.builder()
+                            .shopId(shopId)
+                            .product(item.getProduct())
+                            .batchNumber(item.getBatchNumber())
+                            .expiryDate(item.getExpiryDate())
+                            .quantity(item.getQuantity())
+                            .purchaseId(purchase.getId())
+                            .build());
+                }
             }
         }
 
@@ -394,6 +408,7 @@ public class PurchaseServiceImpl implements PurchaseService {
                     .quantity(req.getQuantity()).unitPrice(req.getUnitPrice())
                     .gstPercent(gstPct).gstAmount(gstAmt)
                     .totalAmount(lineTotal.add(gstAmt))
+                    .batchNumber(req.getBatchNumber()).expiryDate(req.getExpiryDate())
                     .build();
             if (req.getProductId() != null) {
                 item.setProduct(productRepository.getReferenceById(req.getProductId()));

@@ -15,6 +15,7 @@ import com.dukaanx.common.response.PagedResponse;
 import com.dukaanx.customer.entity.Customer;
 import com.dukaanx.customer.repository.CustomerRepository;
 import com.dukaanx.customer.service.CustomerService;
+import com.dukaanx.inventory.entity.Product;
 import com.dukaanx.inventory.service.InventoryService;
 import com.dukaanx.inventory.repository.ProductRepository;
 import com.dukaanx.notification.service.NotificationService;
@@ -27,13 +28,16 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -69,6 +73,12 @@ public class BillingServiceImpl implements BillingService {
         validatePaymentMode(request.getPaymentMode(), PAYMENT_MODES);
 
         Shop shop = shopService.getShopEntity(shopId);
+        if (request.isGstInvoice() && !StringUtils.hasText(shop.getGstNumber())) {
+            throw new BusinessException(
+                    "Add your shop's GST number in Profile before creating a GST invoice, "
+                            + "or create this as a non-GST bill instead",
+                    "SHOP_GST_NUMBER_MISSING");
+        }
 
         Customer customer = null;
         String customerName = request.getCustomerName();
@@ -79,14 +89,33 @@ public class BillingServiceImpl implements BillingService {
                     .orElseThrow(() -> new ResourceNotFoundException("Customer not found"));
             customerName = customer.getName();
             customerMobile = customer.getMobile();
+        } else if (customerMobile != null && !customerMobile.isBlank()) {
+            // Walk-in with a mobile number — match an existing customer by mobile,
+            // or auto-create one, so repeat walk-ins are tracked instead of staying anonymous every time.
+            Optional<Customer> existing = customerRepository.findByShopIdAndMobileAndDeletedFalse(shopId, customerMobile);
+            if (existing.isPresent()) {
+                customer = existing.get();
+            } else {
+                customer = customerRepository.save(Customer.builder()
+                        .shop(shop)
+                        .name((customerName == null || customerName.isBlank()) ? "Walk-in Customer" : customerName)
+                        .mobile(customerMobile)
+                        .build());
+            }
+            customerName = customer.getName();
         }
         if (customerName == null || customerName.isBlank()) {
             customerName = "Walk-in Customer";
+        }
+        if (customer != null) {
+            customer.setVisitCount(customer.getVisitCount() + 1);
+            customer = customerRepository.save(customer);
         }
 
         String invoiceNumber = shopService.generateNextInvoiceNumber(shopId);
         boolean interState = resolveInterState(shop, customer, request.getPlaceOfSupply());
         List<InvoiceItem> items = buildInvoiceItems(request.getItems(), request.isGstInvoice(), interState);
+        Set<UUID> autoCreatedProductIds = addNewItemsToCatalog(shopId, shop, items, request.isGstInvoice());
 
         BigDecimal subtotal = items.stream().map(i -> i.getUnitPrice()
                 .multiply(i.getQuantity()).subtract(i.getDiscountAmount()))
@@ -139,10 +168,11 @@ public class BillingServiceImpl implements BillingService {
         invoice.getItems().addAll(items);
         invoice = invoiceRepository.save(invoice);
 
-        // Reduce stock for each product item
+        // Reduce stock for each product item — skip items whose product was just
+        // auto-created from this same bill, since no real stock was ever received for it.
         for (int i = 0; i < items.size(); i++) {
             InvoiceItem item = items.get(i);
-            if (item.getProduct() != null) {
+            if (item.getProduct() != null && !autoCreatedProductIds.contains(item.getProduct().getId())) {
                 inventoryService.reduceStock(shopId, item.getProduct().getId(),
                         item.getQuantity(), "INVOICE", invoice.getId());
             }
@@ -155,11 +185,20 @@ public class BillingServiceImpl implements BillingService {
         } else if (customer != null) {
             customerService.recordSale(shopId, customer.getId(), grandTotal,
                     invoiceNumber, invoice.getId(), request.getInvoiceDate());
-            // immediately record payment
+            // immediately record payment — recordSale only added the sale to the
+            // outstanding balance; the paid-in-full portion must be subtracted back off
+            // here, or the customer's outstanding balance never reflects the payment.
+            BigDecimal newBalance = customer.getOutstandingBalance()
+                    .subtract(paidAmount).max(BigDecimal.ZERO);
+            customer.setOutstandingBalance(newBalance);
+            customerRepository.save(customer);
             customerService.addLedgerEntry(shopId, customer.getId(), "PAYMENT",
-                    paidAmount, customer.getOutstandingBalance(),
+                    paidAmount, newBalance,
                     "Payment for " + invoiceNumber, "INVOICE", invoice.getId(),
                     request.getPaymentMode(), request.getInvoiceDate());
+        }
+        if (customer != null) {
+            customerService.awardPoints(shopId, customer.getId(), paidAmount);
         }
 
         auditService.log("INVOICE_CREATED", "Invoice", invoice.getId().toString(),
@@ -223,6 +262,7 @@ public class BillingServiceImpl implements BillingService {
             c.setOutstandingBalance(c.getOutstandingBalance().subtract(request.getAmount())
                     .max(BigDecimal.ZERO));
             customerRepository.save(c);
+            customerService.awardPoints(shopId, c.getId(), request.getAmount());
         }
         auditService.log("INVOICE_PAYMENT", "Invoice", invoiceId.toString(),
                 "Recorded payment ₹" + request.getAmount() + " for " + invoice.getInvoiceNumber());
@@ -557,6 +597,39 @@ public class BillingServiceImpl implements BillingService {
     }
 
     // ── Helpers ──────────────────────────────────────────────────
+
+    /**
+     * A billed item typed in free-hand (no productId, i.e. not picked from the catalog) gets
+     * added to the catalog so it's suggested next time — but only as a name/price/unit
+     * placeholder: stock stays at 0 (nothing was actually received into inventory) and GST is
+     * only carried over when this is a GST invoice, since a non-GST bill's line GST is meaningless.
+     * A name that already exists in the catalog is left alone (not linked) — it wasn't picked
+     * from the picker, so it may or may not be the same product; not a mistake worth guessing at.
+     */
+    private Set<UUID> addNewItemsToCatalog(UUID shopId, Shop shop, List<InvoiceItem> items, boolean gstInvoice) {
+        Set<UUID> autoCreatedProductIds = new HashSet<>();
+        for (InvoiceItem item : items) {
+            if (item.getProduct() != null || !StringUtils.hasText(item.getProductName())) {
+                continue;
+            }
+            if (productRepository.findByShopIdAndNameIgnoreCaseAndDeletedFalse(shopId, item.getProductName()).isPresent()) {
+                continue;
+            }
+            Product product = productRepository.save(Product.builder()
+                    .shop(shop)
+                    .name(item.getProductName())
+                    .unit(item.getUnit())
+                    .purchasePrice(BigDecimal.ZERO)
+                    .sellingPrice(item.getUnitPrice())
+                    .gstPercentage(gstInvoice ? item.getGstPercent() : BigDecimal.ZERO)
+                    .stock(BigDecimal.ZERO)
+                    .active(true)
+                    .build());
+            item.setProduct(product);
+            autoCreatedProductIds.add(product.getId());
+        }
+        return autoCreatedProductIds;
+    }
 
     private List<InvoiceItem> buildInvoiceItems(List<InvoiceItemRequest> requests,
                                                  boolean gstInvoice, boolean interState) {

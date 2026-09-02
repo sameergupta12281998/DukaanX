@@ -104,10 +104,18 @@ public class ReportServiceImpl implements ReportService {
                                                  LocalDate endDate) {
         BigDecimal revenue = invoiceRepository.sumGrandTotalByShopAndDateRange(
                 shopId, startDate, endDate);
+        // "Total purchases" is cash spent restocking in this window — it can be huge in a
+        // month with a big stock-up and tiny in a month living off existing stock, so it's
+        // not what was actually sold. Gross profit instead uses cost of goods sold: each
+        // sold item's quantity times its product's purchase price, i.e. the cost of what
+        // left the shelf, not what came onto it. Free-text items with no linked product
+        // aren't priced into COGS since their cost isn't known.
         BigDecimal purchases = purchaseRepository.sumGrandTotalByShopAndDateRange(
                 shopId, startDate, endDate);
+        BigDecimal costOfGoodsSold = invoiceRepository.sumCostOfGoodsSoldByShopAndDateRange(
+                shopId, startDate, endDate);
         BigDecimal expenses = expenseRepository.sumByShopAndDateRange(shopId, startDate, endDate);
-        BigDecimal grossProfit = revenue.subtract(purchases);
+        BigDecimal grossProfit = revenue.subtract(costOfGoodsSold);
         BigDecimal netProfit = grossProfit.subtract(expenses);
         double margin = revenue.compareTo(BigDecimal.ZERO) > 0
                 ? netProfit.divide(revenue, 4, RoundingMode.HALF_UP)
@@ -117,6 +125,7 @@ public class ReportServiceImpl implements ReportService {
         return ProfitLossReport.builder()
                 .startDate(startDate).endDate(endDate)
                 .totalRevenue(revenue).totalPurchases(purchases)
+                .costOfGoodsSold(costOfGoodsSold)
                 .grossProfit(grossProfit).totalExpenses(expenses)
                 .netProfit(netProfit).netProfitMarginPercent(margin)
                 .build();

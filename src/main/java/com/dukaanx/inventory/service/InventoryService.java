@@ -37,6 +37,7 @@ public interface InventoryService {
     ProductResponse adjustStock(UUID shopId, UUID productId, StockAdjustmentRequest request);
     PagedResponse<StockHistoryResponse> getStockHistory(UUID shopId, UUID productId, Pageable pageable);
     List<ProductResponse> getLowStockProducts(UUID shopId);
+    List<ExpiringBatchResponse> getExpiringBatches(UUID shopId, int daysAhead);
 
     // ── Internal (called by Billing/Purchase modules) ─────────────
     void reduceStock(UUID shopId, UUID productId, BigDecimal quantity,

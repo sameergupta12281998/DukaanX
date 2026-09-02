@@ -25,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -43,9 +44,12 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     @Cacheable(value = "subscription", key = "'plans'")
     @Transactional(readOnly = true)
     public List<SubscriptionPlanResponse> getAllPlans() {
+        // Collectors.toList() (a real ArrayList) rather than Stream.toList() (an
+        // internal immutable JDK type) — the Redis cache serializer's default
+        // typing cannot round-trip the immutable list's runtime class.
         return planRepository.findByActiveTrue().stream()
                 .map(subscriptionMapper::toPlanResponse)
-                .toList();
+                .collect(Collectors.toList());
     }
 
     @Override

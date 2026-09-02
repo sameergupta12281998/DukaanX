@@ -16,5 +16,7 @@ public class CustomerSummaryResponse {
     private String city;
     private BigDecimal totalPurchase;
     private BigDecimal outstandingBalance;
+    private int visitCount;
+    private int loyaltyPoints;
     private Instant createdAt;
 }

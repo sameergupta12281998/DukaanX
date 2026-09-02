@@ -26,6 +26,8 @@ public interface CustomerService {
 
     CustomerResponse recordPayment(UUID shopId, UUID customerId, RecordPaymentRequest request);
 
+    CustomerResponse getCustomerByMobile(UUID shopId, String mobile);
+
     PagedResponse<LedgerEntryResponse> getLedger(UUID shopId, UUID customerId, Pageable pageable);
 
     // Internal methods called by BillingService
@@ -39,4 +41,6 @@ public interface CustomerService {
                                   BigDecimal amount, BigDecimal newBalance,
                                   String description, String referenceType,
                                   UUID referenceId, String paymentMode, LocalDate date);
+
+    void awardPoints(UUID shopId, UUID customerId, BigDecimal amountPaid);
 }

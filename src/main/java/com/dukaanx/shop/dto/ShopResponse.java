@@ -1,14 +1,19 @@
 package com.dukaanx.shop.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
+import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
 @Getter
 @Builder
+@NoArgsConstructor
+@AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class ShopResponse {
 
@@ -31,6 +36,8 @@ public class ShopResponse {
     private String invoicePrefix;
     private Long invoiceCounter;
     private String status;
+    private boolean loyaltyEnabled;
+    private BigDecimal loyaltyRupeesPerPoint;
     private Instant createdAt;
     private Instant updatedAt;
 }

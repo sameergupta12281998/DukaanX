@@ -39,4 +39,5 @@ public final class AppConstants {
     public static final String BLACKLISTED_TOKEN_CACHE_PREFIX = "blacklist:";
     public static final String RATE_LIMIT_CACHE_PREFIX = "ratelimit:";
     public static final String TRUSTED_DEVICE_CACHE_PREFIX = "device:";
+    public static final String PENDING_REGISTRATION_PREFIX = "pending_register:";
 }

@@ -14,6 +14,7 @@ import com.dukaanx.common.exception.BusinessException;
 import com.dukaanx.common.exception.ResourceNotFoundException;
 import com.dukaanx.customer.repository.CustomerRepository;
 import com.dukaanx.customer.service.CustomerService;
+import com.dukaanx.inventory.entity.Product;
 import com.dukaanx.inventory.repository.ProductRepository;
 import com.dukaanx.inventory.service.InventoryService;
 import com.dukaanx.notification.service.NotificationService;
@@ -77,6 +78,12 @@ class BillingServiceTest {
         doNothing().when(subscriptionGuard).requireActive(shopId);
         when(shopService.getShopEntity(shopId)).thenReturn(Shop.builder().id(shopId).build());
         when(shopService.generateNextInvoiceNumber(shopId)).thenReturn("INV-00001");
+        when(productRepository.findByShopIdAndNameIgnoreCaseAndDeletedFalse(any(), any())).thenReturn(Optional.empty());
+        when(productRepository.save(any())).thenAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            p.setId(UUID.randomUUID());
+            return p;
+        });
         Invoice saved = Invoice.builder().id(UUID.randomUUID())
                 .invoiceNumber("INV-00001").status("PAID")
                 .grandTotal(BigDecimal.valueOf(100)).paidAmount(BigDecimal.valueOf(100))
@@ -102,6 +109,12 @@ class BillingServiceTest {
         doNothing().when(subscriptionGuard).requireActive(shopId);
         when(shopService.getShopEntity(shopId)).thenReturn(Shop.builder().id(shopId).build());
         when(shopService.generateNextInvoiceNumber(shopId)).thenReturn("INV-00002");
+        when(productRepository.findByShopIdAndNameIgnoreCaseAndDeletedFalse(any(), any())).thenReturn(Optional.empty());
+        when(productRepository.save(any())).thenAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            p.setId(UUID.randomUUID());
+            return p;
+        });
         when(invoiceRepository.save(any())).thenAnswer(inv -> {
             Invoice i = inv.getArgument(0);
             i = Invoice.builder().id(UUID.randomUUID()).invoiceNumber("INV-00002")

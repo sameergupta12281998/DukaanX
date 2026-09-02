@@ -4,6 +4,7 @@ import jakarta.validation.constraints.*;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.UUID;
 
 @Data
@@ -25,4 +26,9 @@ public class PurchaseItemRequest {
 
     @PositiveOrZero
     private BigDecimal gstPercent = BigDecimal.ZERO;
+
+    @Size(max = 100)
+    private String batchNumber;
+
+    private LocalDate expiryDate;
 }

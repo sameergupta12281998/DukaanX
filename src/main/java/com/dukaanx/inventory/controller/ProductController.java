@@ -80,6 +80,15 @@ public class ProductController {
                 inventoryService.getLowStockProducts(principal.getShopId())));
     }
 
+    @GetMapping("/expiring-batches")
+    @Operation(summary = "Get purchased batches expiring within the given number of days (default 30)")
+    public ResponseEntity<ApiResponse<List<ExpiringBatchResponse>>> getExpiringBatches(
+            @RequestParam(defaultValue = "30") int days,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(
+                inventoryService.getExpiringBatches(principal.getShopId(), days)));
+    }
+
     @PostMapping
     @Operation(summary = "Create a new product")
     public ResponseEntity<ApiResponse<ProductResponse>> createProduct(

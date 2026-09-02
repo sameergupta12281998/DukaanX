@@ -8,6 +8,7 @@ import com.dukaanx.dashboard.service.DashboardService;
 import com.dukaanx.expense.repository.ExpenseRepository;
 import com.dukaanx.inventory.mapper.InventoryMapper;
 import com.dukaanx.inventory.repository.ProductRepository;
+import com.dukaanx.inventory.service.InventoryService;
 import com.dukaanx.purchase.repository.PurchaseRepository;
 import com.dukaanx.purchase.repository.SupplierRepository;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,7 @@ public class DashboardServiceImpl implements DashboardService {
     private final CustomerRepository customerRepository;
     private final SupplierRepository supplierRepository;
     private final ProductRepository productRepository;
+    private final InventoryService inventoryService;
     private final BillingMapper billingMapper;
     private final InventoryMapper inventoryMapper;
 
@@ -85,7 +87,10 @@ public class DashboardServiceImpl implements DashboardService {
         var lowStock = productRepository.findLowStockProducts(shopId)
                 .stream().limit(10).map(inventoryMapper::toProductResponse)
                 .collect(Collectors.toList());
+        var expiringBatches = inventoryService.getExpiringBatches(shopId, 30)
+                .stream().limit(10).collect(Collectors.toList());
         return RecentActivity.builder()
-                .recentInvoices(recentInvoices).lowStockProducts(lowStock).build();
+                .recentInvoices(recentInvoices).lowStockProducts(lowStock)
+                .expiringBatches(expiringBatches).build();
     }
 }

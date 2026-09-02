@@ -12,6 +12,7 @@ public class ProfitLossReport {
     private LocalDate endDate;
     private BigDecimal totalRevenue;
     private BigDecimal totalPurchases;
+    private BigDecimal costOfGoodsSold;
     private BigDecimal grossProfit;
     private BigDecimal totalExpenses;
     private BigDecimal netProfit;

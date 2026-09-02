@@ -4,6 +4,10 @@ public interface NotificationService {
 
     void sendLoginOtp(String mobile, String otp);
 
+    void sendLoginOtpEmail(String email, String username, String otp);
+
+    void sendRegistrationOtpEmail(String email, String ownerName, String otp);
+
     void sendForgotPasswordOtp(String mobile, String otp);
 
     void sendMobileVerificationOtp(String mobile, String otp);

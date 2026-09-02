@@ -97,6 +97,21 @@ public class ShopServiceImpl implements ShopService {
     @Override
     @CacheEvict(value = "shops", key = "#shopId")
     @Transactional
+    public ShopResponse updateLoyaltySettings(UUID shopId, com.dukaanx.shop.dto.UpdateLoyaltySettingsRequest request) {
+        Shop shop = findShopById(shopId);
+        shop.setLoyaltyEnabled(request.isLoyaltyEnabled());
+        shop.setLoyaltyRupeesPerPoint(request.getLoyaltyRupeesPerPoint());
+        shop = shopRepository.save(shop);
+
+        auditService.log("LOYALTY_SETTINGS_UPDATED", "Shop", shopId.toString(),
+                "Loyalty points " + (request.isLoyaltyEnabled() ? "enabled" : "disabled")
+                        + ", rate: ₹" + request.getLoyaltyRupeesPerPoint() + " per point");
+        return shopMapper.toResponse(shop);
+    }
+
+    @Override
+    @CacheEvict(value = "shops", key = "#shopId")
+    @Transactional
     public String uploadLogo(UUID shopId, MultipartFile file) {
         Shop shop = findShopById(shopId);
         validateLogoFile(file);

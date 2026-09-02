@@ -22,6 +22,8 @@ public class CustomerResponse {
     private String notes;
     private BigDecimal totalPurchase;
     private BigDecimal outstandingBalance;
+    private int visitCount;
+    private int loyaltyPoints;
     private boolean active;
     private Instant createdAt;
     private Instant updatedAt;

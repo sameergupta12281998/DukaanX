@@ -18,6 +18,8 @@ public interface ShopService {
 
     ShopResponse updateInvoiceSettings(UUID shopId, UpdateInvoiceSettingsRequest request);
 
+    ShopResponse updateLoyaltySettings(UUID shopId, com.dukaanx.shop.dto.UpdateLoyaltySettingsRequest request);
+
     String uploadLogo(UUID shopId, MultipartFile file);
 
     void deleteLogo(UUID shopId);

@@ -7,7 +7,9 @@ import java.util.UUID;
 
 public interface AuthService {
 
-    LoginResponse register(RegisterRequest request);
+    RegisterInitiatedResponse register(RegisterRequest request);
+
+    LoginResponse verifyRegistrationOtp(VerifyRegistrationOtpRequest request, String ipAddress, String userAgent);
 
     LoginResponse login(LoginRequest request, String ipAddress, String userAgent);
 

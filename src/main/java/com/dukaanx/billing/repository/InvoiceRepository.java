@@ -39,6 +39,19 @@ public interface InvoiceRepository
                                                @Param("end") LocalDate end);
 
     @Query("""
+            SELECT COALESCE(SUM(ii.quantity * p.purchasePrice), 0)
+            FROM InvoiceItem ii
+            JOIN ii.invoice i
+            JOIN ii.product p
+            WHERE i.shop.id = :shopId AND i.deleted = false
+              AND i.status <> 'CANCELLED'
+              AND i.invoiceDate BETWEEN :start AND :end
+            """)
+    BigDecimal sumCostOfGoodsSoldByShopAndDateRange(@Param("shopId") UUID shopId,
+                                                    @Param("start") LocalDate start,
+                                                    @Param("end") LocalDate end);
+
+    @Query("""
             SELECT COUNT(i) FROM Invoice i
             WHERE i.shop.id = :shopId AND i.deleted = false
               AND i.status <> 'CANCELLED'

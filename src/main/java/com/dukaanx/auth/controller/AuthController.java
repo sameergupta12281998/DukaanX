@@ -29,10 +29,22 @@ public class AuthController {
     private final AuthService authService;
 
     @PostMapping("/register")
-    @Operation(summary = "Register a new shop owner account")
-    public ResponseEntity<ApiResponse<LoginResponse>> register(
+    @Operation(summary = "Start shop owner registration — sends an OTP to the email to confirm before the account is created")
+    public ResponseEntity<ApiResponse<RegisterInitiatedResponse>> register(
             @Valid @RequestBody RegisterRequest request) {
-        LoginResponse response = authService.register(request);
+        RegisterInitiatedResponse response = authService.register(request);
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .body(ApiResponse.success("OTP sent to your email. Verify it to complete registration", response));
+    }
+
+    @PostMapping("/register/verify-otp")
+    @Operation(summary = "Verify registration OTP and create the account")
+    public ResponseEntity<ApiResponse<LoginResponse>> verifyRegistrationOtp(
+            @Valid @RequestBody VerifyRegistrationOtpRequest request,
+            HttpServletRequest httpRequest) {
+        String ipAddress = getClientIp(httpRequest);
+        String userAgent = httpRequest.getHeader("User-Agent");
+        LoginResponse response = authService.verifyRegistrationOtp(request, ipAddress, userAgent);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success("Account created successfully", response));
     }

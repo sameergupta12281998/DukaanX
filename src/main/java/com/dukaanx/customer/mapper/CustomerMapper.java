@@ -25,6 +25,8 @@ public interface CustomerMapper {
     @Mapping(target = "active", ignore = true)
     @Mapping(target = "totalPurchase", ignore = true)
     @Mapping(target = "outstandingBalance", ignore = true)
+    @Mapping(target = "visitCount", ignore = true)
+    @Mapping(target = "loyaltyPoints", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)
     @Mapping(target = "createdBy", ignore = true)

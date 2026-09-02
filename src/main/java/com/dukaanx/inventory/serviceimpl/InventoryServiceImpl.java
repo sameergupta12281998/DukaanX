@@ -45,6 +45,7 @@ public class InventoryServiceImpl implements InventoryService {
     private final BrandRepository brandRepository;
     private final ProductRepository productRepository;
     private final StockHistoryRepository stockHistoryRepository;
+    private final ProductBatchRepository productBatchRepository;
     private final ShopRepository shopRepository;
     private final InventoryMapper inventoryMapper;
     private final AuditService auditService;
@@ -349,6 +350,24 @@ public class InventoryServiceImpl implements InventoryService {
     public List<ProductResponse> getLowStockProducts(UUID shopId) {
         return productRepository.findLowStockProducts(shopId).stream()
                 .map(inventoryMapper::toProductResponse).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ExpiringBatchResponse> getExpiringBatches(UUID shopId, int daysAhead) {
+        java.time.LocalDate cutoff = java.time.LocalDate.now().plusDays(daysAhead);
+        return productBatchRepository.findExpiringByShopId(shopId, cutoff).stream()
+                .map(b -> ExpiringBatchResponse.builder()
+                        .batchId(b.getId())
+                        .productId(b.getProduct().getId())
+                        .productName(b.getProduct().getName())
+                        .batchNumber(b.getBatchNumber())
+                        .expiryDate(b.getExpiryDate())
+                        .quantity(b.getQuantity())
+                        .daysRemaining(java.time.temporal.ChronoUnit.DAYS.between(
+                                java.time.LocalDate.now(), b.getExpiryDate()))
+                        .build())
+                .toList();
     }
 
     @Override

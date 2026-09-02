@@ -29,6 +29,8 @@ public interface ProductRepository extends JpaRepository<Product, UUID>,
 
     Optional<Product> findByShopIdAndBarcodeAndDeletedFalse(UUID shopId, String barcode);
 
+    Optional<Product> findByShopIdAndNameIgnoreCaseAndDeletedFalse(UUID shopId, String name);
+
     @Query("""
             SELECT p FROM Product p
             WHERE p.shop.id = :shopId

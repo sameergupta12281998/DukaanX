@@ -16,15 +16,19 @@ import com.dukaanx.security.UserPrincipal;
 import com.dukaanx.shop.entity.Shop;
 import com.dukaanx.shop.repository.ShopRepository;
 import com.dukaanx.subscription.service.SubscriptionService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.transaction.annotation.Transactional;
 import ua_parser.Client;
 import ua_parser.Parser;
@@ -48,6 +52,7 @@ public class AuthServiceImpl implements AuthService {
     private final NotificationService notificationService;
     private final StringRedisTemplate redisTemplate;
     private final SubscriptionService subscriptionService;
+    private final ObjectMapper objectMapper;
 
     @Value("${app.otp.expiry-minutes}")
     private int otpExpiryMinutes;
@@ -59,8 +64,9 @@ public class AuthServiceImpl implements AuthService {
     private static final String EMAIL_VERIFY_TOKEN_PREFIX = "email_verify:";
 
     @Override
-    @Transactional
-    public LoginResponse register(RegisterRequest request) {
+    public RegisterInitiatedResponse register(RegisterRequest request) {
+        String email = request.getEmail().trim().toLowerCase();
+
         if (userRepository.existsByUsername(request.getUsername())) {
             throw new DuplicateResourceException("User", "username", request.getUsername());
         }
@@ -71,37 +77,113 @@ public class AuthServiceImpl implements AuthService {
             throw new DuplicateResourceException("User", "mobile", request.getMobile());
         }
 
-        User user = User.builder()
+        String otp = OtpGenerator.generate(otpLength);
+        PendingRegistration pending = PendingRegistration.builder()
                 .username(request.getUsername())
                 .email(request.getEmail())
                 .mobile(request.getMobile())
-                .password(passwordEncoder.encode(request.getPassword()))
-                .role(Role.SHOP_OWNER)
-                .enabled(true)
-                .emailVerified(false)
-                .mobileVerified(false)
-                .build();
-        user = userRepository.save(user);
-
-        Shop shop = Shop.builder()
-                .user(user)
+                .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .shopName(request.getShopName())
                 .ownerName(request.getOwnerName())
-                .mobile(request.getMobile())
-                .email(request.getEmail())
-                .status("ACTIVE")
+                .otp(otp)
                 .build();
-        shop = shopRepository.save(shop);
+
+        String cacheKey = AppConstants.PENDING_REGISTRATION_PREFIX + email;
+        redisTemplate.opsForValue().set(cacheKey, writePendingRegistration(pending),
+                otpExpiryMinutes, TimeUnit.MINUTES);
+
+        notificationService.sendRegistrationOtpEmail(request.getEmail(), request.getOwnerName(), otp);
+
+        log.info("Registration OTP sent for pending account: {} ({})", request.getUsername(), email);
+
+        return RegisterInitiatedResponse.builder()
+                .email(request.getEmail())
+                .otpExpiryMinutes(otpExpiryMinutes)
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public LoginResponse verifyRegistrationOtp(VerifyRegistrationOtpRequest request, String ipAddress, String userAgent) {
+        String email = request.getEmail().trim().toLowerCase();
+        String cacheKey = AppConstants.PENDING_REGISTRATION_PREFIX + email;
+        String cacheValue = redisTemplate.opsForValue().get(cacheKey);
+
+        if (cacheValue == null) {
+            throw new OtpException("Registration OTP expired. Please register again.", "OTP_EXPIRED");
+        }
+
+        PendingRegistration pending = readPendingRegistration(cacheValue);
+
+        if (!pending.getOtp().equals(request.getOtp())) {
+            throw new OtpException("Invalid OTP. Please try again.", "OTP_MISMATCH");
+        }
+
+        if (userRepository.existsByUsername(pending.getUsername())) {
+            throw new DuplicateResourceException("User", "username", pending.getUsername());
+        }
+        if (userRepository.existsByEmail(pending.getEmail())) {
+            throw new DuplicateResourceException("User", "email", pending.getEmail());
+        }
+        if (userRepository.existsByMobile(pending.getMobile())) {
+            throw new DuplicateResourceException("User", "mobile", pending.getMobile());
+        }
+
+        User user;
+        Shop shop;
+        try {
+            user = User.builder()
+                    .username(pending.getUsername())
+                    .email(pending.getEmail())
+                    .mobile(pending.getMobile())
+                    .password(pending.getPasswordHash())
+                    .role(Role.SHOP_OWNER)
+                    .enabled(true)
+                    .emailVerified(true)
+                    .mobileVerified(false)
+                    .build();
+            user = userRepository.save(user);
+
+            shop = Shop.builder()
+                    .user(user)
+                    .shopName(pending.getShopName())
+                    .ownerName(pending.getOwnerName())
+                    .mobile(pending.getMobile())
+                    .email(pending.getEmail())
+                    .status("ACTIVE")
+                    .build();
+            shop = shopRepository.save(shop);
+        } catch (DataIntegrityViolationException ex) {
+            throw new DuplicateResourceException("User", "username or email or mobile", pending.getUsername());
+        }
         subscriptionService.createTrialSubscription(shop.getId());
+
+        redisTemplate.delete(cacheKey);
+
+        String deviceId = resolveDeviceId(null, userAgent);
+        Parser parser = new Parser();
+        Client client = parser.parse(userAgent != null ? userAgent : "");
+        TrustedDevice trustedDevice = TrustedDevice.builder()
+                .user(user)
+                .shopId(shop.getId())
+                .deviceId(deviceId)
+                .deviceName(client.device.family != null ? client.device.family : "Unknown Device")
+                .operatingSystem(client.os.family != null ? client.os.family : "Unknown")
+                .browser(client.userAgent.family != null ? client.userAgent.family : "Unknown")
+                .ipAddress(ipAddress)
+                .lastLoginAt(Instant.now())
+                .trusted(true)
+                .active(true)
+                .build();
+        trustedDeviceRepository.save(trustedDevice);
 
         UserPrincipal principal = buildPrincipal(user, shop.getId());
         String accessToken = jwtTokenProvider.generateAccessToken(principal);
         String refreshToken = jwtTokenProvider.generateRefreshToken(principal);
 
-        sendEmailVerification(user);
-        notificationService.sendWelcomeEmail(user.getEmail(), request.getOwnerName());
+        notificationService.sendWelcomeEmail(user.getEmail(), pending.getOwnerName());
 
-        log.info("New shop owner registered: {} (shop: {})", user.getUsername(), shop.getId());
+        log.info("New shop owner registered: {} (shop: {}, device: {})", user.getUsername(), shop.getId(), deviceId);
 
         return buildLoginResponse(accessToken, refreshToken, user, shop.getId(), false, null);
     }
@@ -136,6 +218,9 @@ public class AuthServiceImpl implements AuthService {
                         otpExpiryMinutes, TimeUnit.MINUTES);
 
                 notificationService.sendLoginOtp(user.getMobile(), otp);
+                if (StringUtils.hasText(user.getEmail())) {
+                    notificationService.sendLoginOtpEmail(user.getEmail(), user.getUsername(), otp);
+                }
                 log.info("Device verification OTP sent for user: {}, device: {}", user.getUsername(), deviceId);
 
                 return LoginResponse.builder()
@@ -387,6 +472,22 @@ public class AuthServiceImpl implements AuthService {
             throw new ResourceNotFoundException("Device", "id", deviceId);
         }
         log.info("Device removed: {} by user: {}", deviceId, userId);
+    }
+
+    private String writePendingRegistration(PendingRegistration pending) {
+        try {
+            return objectMapper.writeValueAsString(pending);
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException("Failed to process registration", "REGISTRATION_SERIALIZATION_ERROR");
+        }
+    }
+
+    private PendingRegistration readPendingRegistration(String value) {
+        try {
+            return objectMapper.readValue(value, PendingRegistration.class);
+        } catch (JsonProcessingException ex) {
+            throw new OtpException("Registration OTP expired. Please register again.", "OTP_EXPIRED");
+        }
     }
 
     private void sendEmailVerification(User user) {

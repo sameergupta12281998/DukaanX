@@ -30,6 +30,8 @@ This guide is for building a **frontend web app** on top of the DukaanX backend,
    ```
    Should return `{"status":"UP"}`.
 
+   **If Postgres fails to start** with `port is already allocated` / `address already in use` (common if you already have a Postgres on 5432, or after a Docker Desktop restart leaves a stale port binding): add `DB_HOST_PORT=5433` (or any free port) to your `.env` and re-run `docker-compose up -d`. This only changes the port your *host machine* uses to reach Postgres — the app container still talks to it internally on 5432, so nothing else needs to change.
+
 4. **Swagger UI** (interactive API explorer — useful while building the frontend):
    ```
    http://localhost:8080/api/swagger-ui.html
@@ -134,3 +136,29 @@ Useful while backend and frontend are being built in parallel:
 - **Swagger UI** (`/api/swagger-ui.html`) — click-through testing of every endpoint, no token-copying needed once you authorize once at the top.
 - **curl** — see the request examples throughout [API_DOCS.md](API_DOCS.md); just add `-H "Authorization: Bearer $TOKEN"`.
 - Import the OpenAPI spec (`/api/api-docs`) into Postman/Insomnia for a ready-made collection.
+
+---
+
+## 6. Backend fixes log
+
+Bugs the frontend team found while integrating, and their resolution — check here before writing a workaround, in case it's already fixed on `main`/your local rebuild.
+
+### Fixed — `GET /v1/shop/me`, `GET /v1/subscription/me`, `GET /v1/subscription/plans` returned 500 after the first call
+**Symptom:** First call after login/server-restart returned `200`; every call after that returned `500` for the same shop.
+**Cause:** These three endpoints are Redis-cached (`@Cacheable`). Their response DTOs (`ShopResponse`, `SubscriptionResponse`, `SubscriptionPlanResponse`) only had a Lombok `@Builder`, no default/all-args constructor — Jackson can serialize a class like that (via getters) but cannot deserialize it back, so reading the *cached* copy on the 2nd+ call failed. `subscription/plans` additionally used `Stream.toList()` (an immutable list type) instead of `Collectors.toList()`, which the Redis serializer's type metadata couldn't round-trip either.
+**Fix:** Added `@NoArgsConstructor @AllArgsConstructor` to all three DTOs, switched the plans list to `Collectors.toList()`. Verified by calling each endpoint 3× in a row against the real Docker/Redis stack — all `200` now.
+**If you still see this:** you're probably hitting a stale pre-fix cache entry, not the bug again — rebuild the app container (`docker compose up -d --build app`) and flush Redis (`docker exec dukaanx-redis redis-cli -a redis123 FLUSHALL`) once, then retest. No frontend-side retry/workaround needed going forward.
+
+---
+
+## 7. Frontend integration notes
+
+Things that look like backend bugs when you first hit them, but are actually intentional API design — found during real end-to-end testing of the Customer + Billing screens.
+
+### Blank optional fields must be omitted, not sent as `""`
+Fields like `gstNumber` and `pincode` are validated with a `@Pattern` regex when present (e.g. GST number format). An empty string still counts as "present" as far as validation is concerned, so it gets matched against the regex and rejected with a `422`. **Before submitting a form, strip out any optional field that's blank** rather than sending `""` — omit the key entirely (or send `null`) instead.
+
+### Linking an invoice to a customer is opt-in — there's no auto-match by mobile number
+`POST /v1/billing/invoices` accepts a free-text `customerName` / `customerMobile` (for walk-in/one-off sales) **or** a `customerId` (to link to a saved customer). The backend does **not** look up an existing customer by matching mobile number — if you only send the free-text fields, the invoice is a standalone walk-in sale even if that mobile number matches a saved customer. This is by design: it keeps quick cash sales frictionless.
+
+**What this means for the UI:** the "New Bill" screen needs an explicit "Existing customer?" picker (search by name/mobile → sets `customerId`) alongside the free-text walk-in fields. Without it, the Customers module's core features — outstanding balance and ledger — will never populate, because no invoice ever gets linked to a customer record. Verified end-to-end: create customer → pick them via `customerId` in New Bill → partial payment → outstanding balance appears correctly on customer detail/list → delete is correctly blocked while balance is owed → Record Payment zeroes it out with both entries on the ledger → the outstanding-only filter drops them once paid.

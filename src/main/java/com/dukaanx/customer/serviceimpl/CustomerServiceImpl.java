@@ -150,10 +150,41 @@ public class CustomerServiceImpl implements CustomerService {
         addLedgerEntry(shopId, customerId, "PAYMENT", request.getAmount(), newBalance,
                 description, "PAYMENT", null, request.getPaymentMode(),
                 request.getTransactionDate());
+        awardPoints(shopId, customerId, request.getAmount());
 
         auditService.log("CUSTOMER_PAYMENT", "Customer", customerId.toString(),
                 "Recorded payment of ₹" + request.getAmount() + " from " + customer.getName());
         return customerMapper.toResponse(customer);
+    }
+
+    @Override
+    public CustomerResponse getCustomerByMobile(UUID shopId, String mobile) {
+        Customer customer = customerRepository.findByShopIdAndMobileAndDeletedFalse(shopId, mobile)
+                .orElseThrow(() -> new ResourceNotFoundException("Customer", "mobile", mobile));
+        return customerMapper.toResponse(customer);
+    }
+
+    @Override
+    @Transactional
+    public void awardPoints(UUID shopId, UUID customerId, BigDecimal amountPaid) {
+        if (amountPaid == null || amountPaid.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        var shop = shopRepository.findById(shopId).orElse(null);
+        if (shop == null || !shop.isLoyaltyEnabled()) {
+            return;
+        }
+        BigDecimal rate = shop.getLoyaltyRupeesPerPoint();
+        if (rate == null || rate.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        int pointsEarned = amountPaid.divide(rate, 0, java.math.RoundingMode.DOWN).intValue();
+        if (pointsEarned <= 0) {
+            return;
+        }
+        var customer = findCustomer(shopId, customerId);
+        customer.setLoyaltyPoints(customer.getLoyaltyPoints() + pointsEarned);
+        customerRepository.save(customer);
     }
 
     @Override

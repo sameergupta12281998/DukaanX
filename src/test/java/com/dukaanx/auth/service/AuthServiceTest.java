@@ -13,6 +13,7 @@ import com.dukaanx.security.JwtTokenProvider;
 import com.dukaanx.shop.entity.Shop;
 import com.dukaanx.shop.repository.ShopRepository;
 import com.dukaanx.subscription.service.SubscriptionService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -55,11 +56,12 @@ class AuthServiceTest {
     void setUp() {
         ReflectionTestUtils.setField(authService, "otpExpiryMinutes", 10);
         ReflectionTestUtils.setField(authService, "otpLength", 6);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        ReflectionTestUtils.setField(authService, "objectMapper", new ObjectMapper());
+        lenient().when(redisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
     @Test
-    @DisplayName("register - success creates user and shop")
+    @DisplayName("register - success stores pending registration and sends OTP, without creating the account")
     void register_success() {
         RegisterRequest request = new RegisterRequest();
         request.setUsername("testshop");
@@ -73,6 +75,40 @@ class AuthServiceTest {
         when(userRepository.existsByEmail("test@example.com")).thenReturn(false);
         when(userRepository.existsByMobile("9876543210")).thenReturn(false);
         when(passwordEncoder.encode("Test@1234")).thenReturn("hashed_password");
+        doNothing().when(valueOperations).set(anyString(), anyString(), anyLong(), any());
+
+        RegisterInitiatedResponse response = authService.register(request);
+
+        assertThat(response.getEmail()).isEqualTo("test@example.com");
+        assertThat(response.getOtpExpiryMinutes()).isEqualTo(10);
+
+        verify(userRepository, never()).save(any());
+        verify(shopRepository, never()).save(any());
+        verify(valueOperations).set(eq("pending_register:test@example.com"), anyString(), eq(10L), any());
+        verify(notificationService).sendRegistrationOtpEmail(eq("test@example.com"), eq("Test Owner"), anyString());
+    }
+
+    @Test
+    @DisplayName("verifyRegistrationOtp - success creates user and shop only after OTP matches")
+    void verifyRegistrationOtp_success() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        String pendingJson = mapper.writeValueAsString(java.util.Map.of(
+                "username", "testshop",
+                "email", "test@example.com",
+                "mobile", "9876543210",
+                "passwordHash", "hashed_password",
+                "shopName", "Test Shop",
+                "ownerName", "Test Owner",
+                "otp", "123456"));
+
+        VerifyRegistrationOtpRequest request = new VerifyRegistrationOtpRequest();
+        request.setEmail("test@example.com");
+        request.setOtp("123456");
+
+        when(valueOperations.get("pending_register:test@example.com")).thenReturn(pendingJson);
+        when(userRepository.existsByUsername("testshop")).thenReturn(false);
+        when(userRepository.existsByEmail("test@example.com")).thenReturn(false);
+        when(userRepository.existsByMobile("9876543210")).thenReturn(false);
 
         User savedUser = User.builder()
                 .id(UUID.randomUUID()).username("testshop")
@@ -89,9 +125,8 @@ class AuthServiceTest {
         when(jwtTokenProvider.generateAccessToken(any())).thenReturn("access_token");
         when(jwtTokenProvider.generateRefreshToken(any())).thenReturn("refresh_token");
         when(jwtTokenProvider.getJwtExpiration()).thenReturn(86400000L);
-        doNothing().when(valueOperations).set(anyString(), anyString(), anyLong(), any());
 
-        LoginResponse response = authService.register(request);
+        LoginResponse response = authService.verifyRegistrationOtp(request, "127.0.0.1", "test-agent");
 
         assertThat(response.getAccessToken()).isEqualTo("access_token");
         assertThat(response.getRefreshToken()).isEqualTo("refresh_token");
@@ -100,7 +135,33 @@ class AuthServiceTest {
 
         verify(userRepository).save(any(User.class));
         verify(shopRepository).save(any(Shop.class));
+        verify(redisTemplate).delete("pending_register:test@example.com");
         verify(notificationService).sendWelcomeEmail(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("verifyRegistrationOtp - throws when OTP does not match")
+    void verifyRegistrationOtp_wrongOtp_throws() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        String pendingJson = mapper.writeValueAsString(java.util.Map.of(
+                "username", "testshop",
+                "email", "test@example.com",
+                "mobile", "9876543210",
+                "passwordHash", "hashed_password",
+                "shopName", "Test Shop",
+                "ownerName", "Test Owner",
+                "otp", "123456"));
+
+        VerifyRegistrationOtpRequest request = new VerifyRegistrationOtpRequest();
+        request.setEmail("test@example.com");
+        request.setOtp("000000");
+
+        when(valueOperations.get("pending_register:test@example.com")).thenReturn(pendingJson);
+
+        assertThatThrownBy(() -> authService.verifyRegistrationOtp(request, "127.0.0.1", "test-agent"))
+                .isInstanceOf(com.dukaanx.common.exception.OtpException.class);
+
+        verify(userRepository, never()).save(any());
     }
 
     @Test

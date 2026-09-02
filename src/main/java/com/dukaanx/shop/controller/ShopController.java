@@ -66,6 +66,16 @@ public class ShopController {
         return ResponseEntity.ok(ApiResponse.success("Invoice settings updated", response));
     }
 
+    @PutMapping("/me/loyalty-settings")
+    @Operation(summary = "Enable/disable loyalty points and set the rupees-per-point rate")
+    @PreAuthorize("hasRole('SHOP_OWNER')")
+    public ResponseEntity<ApiResponse<ShopResponse>> updateLoyaltySettings(
+            @Valid @RequestBody com.dukaanx.shop.dto.UpdateLoyaltySettingsRequest request,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        ShopResponse response = shopService.updateLoyaltySettings(principal.getShopId(), request);
+        return ResponseEntity.ok(ApiResponse.success("Loyalty settings updated", response));
+    }
+
     @PostMapping(value = "/me/logo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "Upload shop logo (JPEG/PNG/WebP, max 2MB)")
     @PreAuthorize("hasRole('SHOP_OWNER')")

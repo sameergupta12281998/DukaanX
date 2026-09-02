@@ -42,6 +42,8 @@ public class SecurityConfig {
     private static final String[] PUBLIC_URLS = {
             "/v1/auth/login",
             "/v1/auth/register",
+            "/v1/auth/register/verify-otp",
+            "/v1/auth/refresh-token",
             "/v1/auth/forgot-password",
             "/v1/auth/reset-password",
             "/v1/auth/verify-email",

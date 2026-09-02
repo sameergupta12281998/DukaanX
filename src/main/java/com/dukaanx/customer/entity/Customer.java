@@ -62,4 +62,12 @@ public class Customer extends AuditableEntity {
 
     @Builder.Default
     private boolean active = true;
+
+    @Column(name = "visit_count", nullable = false)
+    @Builder.Default
+    private int visitCount = 0;
+
+    @Column(name = "loyalty_points", nullable = false)
+    @Builder.Default
+    private int loyaltyPoints = 0;
 }

@@ -24,6 +24,8 @@ public interface ShopMapper {
     @Mapping(target = "invoicePrefix", ignore = true)
     @Mapping(target = "invoiceCounter", ignore = true)
     @Mapping(target = "status", ignore = true)
+    @Mapping(target = "loyaltyEnabled", ignore = true)
+    @Mapping(target = "loyaltyRupeesPerPoint", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)
     @Mapping(target = "createdBy", ignore = true)

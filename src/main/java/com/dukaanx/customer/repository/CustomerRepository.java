@@ -17,6 +17,8 @@ public interface CustomerRepository
 
     Optional<Customer> findByIdAndShopIdAndDeletedFalse(UUID id, UUID shopId);
 
+    Optional<Customer> findByShopIdAndMobileAndDeletedFalse(UUID shopId, String mobile);
+
     boolean existsByShopIdAndMobileAndDeletedFalse(UUID shopId, String mobile);
 
     boolean existsByShopIdAndMobileAndIdNotAndDeletedFalse(UUID shopId, String mobile, UUID id);

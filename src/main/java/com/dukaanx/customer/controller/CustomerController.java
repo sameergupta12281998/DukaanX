@@ -49,6 +49,15 @@ public class CustomerController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
+    @GetMapping("/lookup")
+    @Operation(summary = "Look up a customer by exact mobile number — used to auto-fill known customers while billing")
+    public ResponseEntity<ApiResponse<CustomerResponse>> lookupByMobile(
+            @RequestParam String mobile,
+            @AuthenticationPrincipal UserPrincipal principal) {
+        CustomerResponse response = customerService.getCustomerByMobile(principal.getShopId(), mobile);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
     @GetMapping("/outstanding")
     @Operation(summary = "List customers with outstanding balance")
     public ResponseEntity<ApiResponse<PagedResponse<CustomerSummaryResponse>>> getOutstanding(

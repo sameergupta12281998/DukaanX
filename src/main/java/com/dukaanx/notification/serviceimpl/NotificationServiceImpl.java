@@ -51,6 +51,22 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Async
     @Override
+    public void sendLoginOtpEmail(String email, String username, String otp) {
+        String subject = "DukaanX — New Device Login OTP";
+        String body = buildLoginOtpEmailBody(username, otp);
+        sendEmail(email, subject, body);
+    }
+
+    @Async
+    @Override
+    public void sendRegistrationOtpEmail(String email, String ownerName, String otp) {
+        String subject = "DukaanX — Verify your email to complete registration";
+        String body = buildRegistrationOtpEmailBody(ownerName, otp);
+        sendEmail(email, subject, body);
+    }
+
+    @Async
+    @Override
     public void sendForgotPasswordOtp(String mobile, String otp) {
         String message = String.format("Your DukaanX password reset OTP is: %s. Valid for 10 minutes. Do not share with anyone.", otp);
         sendSms(mobile, message);
@@ -205,5 +221,29 @@ public class NotificationServiceImpl implements NotificationService {
                 <p>If you did not request a password reset, please ignore this email.</p>
                 </body></html>
                 """.formatted(name, otp);
+    }
+
+    private String buildLoginOtpEmailBody(String username, String otp) {
+        return """
+                <html><body>
+                <h2>Hi %s,</h2>
+                <p>We noticed a login attempt from a new device. Your verification OTP is:</p>
+                <h1 style="letter-spacing: 5px;">%s</h1>
+                <p>This OTP is valid for 10 minutes. Do not share it with anyone.</p>
+                <p>If this wasn't you, please secure your account by changing your password.</p>
+                </body></html>
+                """.formatted(username, otp);
+    }
+
+    private String buildRegistrationOtpEmailBody(String ownerName, String otp) {
+        return """
+                <html><body>
+                <h2>Hi %s,</h2>
+                <p>Welcome to DukaanX! Use the code below to verify your email and finish creating your account:</p>
+                <h1 style="letter-spacing: 5px;">%s</h1>
+                <p>This OTP is valid for 10 minutes. Your account will not be created until you verify it.</p>
+                <p>If you didn't try to register on DukaanX, you can safely ignore this email.</p>
+                </body></html>
+                """.formatted(ownerName, otp);
     }
 }
