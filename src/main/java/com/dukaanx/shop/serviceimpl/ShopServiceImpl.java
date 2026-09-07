@@ -195,7 +195,11 @@ public class ShopServiceImpl implements ShopService {
     @Override
     @Transactional
     public String generateNextInvoiceNumber(UUID shopId) {
-        Shop shop = findShopById(shopId);
+        // Row-locked for the duration of this transaction so concurrent createInvoice
+        // calls for the same shop (e.g. several offline bills syncing back-to-back at
+        // reconnect) serialize instead of both reading the same counter value.
+        Shop shop = shopRepository.findByIdForUpdate(shopId)
+                .orElseThrow(() -> new ResourceNotFoundException("Shop", "id", shopId));
         long nextCounter = shop.getInvoiceCounter() + 1;
         shop.setInvoiceCounter(nextCounter);
         shopRepository.save(shop);

@@ -108,6 +108,9 @@ public class Invoice extends AuditableEntity {
     @Builder.Default
     private boolean gstInvoice = false;
 
+    @Column(name = "client_request_id", length = 64)
+    private String clientRequestId;
+
     @Column(name = "deletion_reason", length = 500)
     private String deletionReason;
 

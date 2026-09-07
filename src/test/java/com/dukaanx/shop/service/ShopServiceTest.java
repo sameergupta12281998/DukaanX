@@ -117,7 +117,7 @@ class ShopServiceTest {
         shop.setInvoicePrefix("INV");
         shop.setInvoiceCounter(4L);
 
-        when(shopRepository.findById(shopId)).thenReturn(Optional.of(shop));
+        when(shopRepository.findByIdForUpdate(shopId)).thenReturn(Optional.of(shop));
         when(shopRepository.save(any(Shop.class))).thenAnswer(inv -> inv.getArgument(0));
 
         String result = shopService.generateNextInvoiceNumber(shopId);

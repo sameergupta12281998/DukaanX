@@ -66,6 +66,36 @@ class BillingServiceTest {
     }
 
     @Test
+    @DisplayName("createInvoice - retried clientRequestId returns existing invoice, no duplicate created")
+    void createInvoice_repeatedClientRequestId_isIdempotent() {
+        UUID shopId = UUID.randomUUID();
+        String clientRequestId = "offline-bill-123";
+        InvoiceRequest req = new InvoiceRequest();
+        req.setInvoiceDate(LocalDate.now());
+        req.setPaymentMode("CASH");
+        req.setPaidAmount(BigDecimal.valueOf(100));
+        req.setItems(List.of(itemRequest()));
+        req.setClientRequestId(clientRequestId);
+
+        Invoice existing = Invoice.builder().id(UUID.randomUUID())
+                .invoiceNumber("INV-00007").status("PAID")
+                .grandTotal(BigDecimal.valueOf(100)).paidAmount(BigDecimal.valueOf(100))
+                .balanceAmount(BigDecimal.ZERO).clientRequestId(clientRequestId)
+                .items(List.of()).build();
+        when(invoiceRepository.findByShopIdAndClientRequestId(shopId, clientRequestId))
+                .thenReturn(Optional.of(existing));
+        when(billingMapper.toInvoiceResponse(existing))
+                .thenReturn(InvoiceResponse.builder().id(existing.getId()).invoiceNumber("INV-00007").build());
+
+        InvoiceResponse response = billingService.createInvoice(shopId, req);
+
+        assertThat(response.getInvoiceNumber()).isEqualTo("INV-00007");
+        verify(invoiceRepository, never()).save(any());
+        verify(subscriptionGuard, never()).requireActive(any());
+        verify(inventoryService, never()).reduceStock(any(), any(), any(), any(), any());
+    }
+
+    @Test
     @DisplayName("createInvoice - PAID status when paidAmount equals grandTotal")
     void createInvoice_paidStatus_whenFullyPaid() {
         UUID shopId = UUID.randomUUID();

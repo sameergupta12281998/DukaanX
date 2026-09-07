@@ -69,6 +69,17 @@ public class BillingServiceImpl implements BillingService {
     @Override
     @Transactional
     public InvoiceResponse createInvoice(UUID shopId, InvoiceRequest request) {
+        if (StringUtils.hasText(request.getClientRequestId())) {
+            Optional<Invoice> existing = invoiceRepository.findByShopIdAndClientRequestId(
+                    shopId, request.getClientRequestId());
+            if (existing.isPresent()) {
+                // Same offline bill retried after a lost response (e.g. the sync POST
+                // succeeded server-side but the app never saw the reply) — return the
+                // invoice that already exists instead of creating a duplicate.
+                return buildFullResponse(existing.get());
+            }
+        }
+
         subscriptionGuard.requireActive(shopId);
         validatePaymentMode(request.getPaymentMode(), PAYMENT_MODES);
 
@@ -160,6 +171,7 @@ public class BillingServiceImpl implements BillingService {
                 .status(status)
                 .gstInvoice(request.isGstInvoice())
                 .notes(request.getNotes())
+                .clientRequestId(request.getClientRequestId())
                 .build();
 
         for (InvoiceItem item : items) {

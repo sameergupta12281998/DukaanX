@@ -22,6 +22,8 @@ public interface InvoiceRepository
     Optional<Invoice> findByIdAndShopIdWithItems(@Param("id") UUID id,
                                                   @Param("shopId") UUID shopId);
 
+    Optional<Invoice> findByShopIdAndClientRequestId(UUID shopId, String clientRequestId);
+
     @Query("SELECT i FROM Invoice i WHERE i.shop.id = :shopId AND i.deleted = false AND i.invoiceDate BETWEEN :start AND :end")
     List<Invoice> findByShopIdAndDateRange(@Param("shopId") UUID shopId,
                                            @Param("start") LocalDate start,

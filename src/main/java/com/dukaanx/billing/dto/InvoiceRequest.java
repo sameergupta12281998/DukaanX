@@ -47,4 +47,12 @@ public class InvoiceRequest {
     @NotEmpty
     @Valid
     private List<InvoiceItemRequest> items;
+
+    /**
+     * Set by the mobile app when a bill was composed offline and is being synced now.
+     * Lets createInvoice() short-circuit a retried sync (e.g. after a lost response)
+     * to the already-created invoice instead of creating a duplicate.
+     */
+    @Size(max = 64)
+    private String clientRequestId;
 }
